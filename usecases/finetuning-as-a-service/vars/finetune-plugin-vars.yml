@@ -129,7 +129,7 @@ finetune_engine_train_namespace: ftaas
 # Nodes training Jobs may run on. The NVIDIA GPU Operator sets this label; it
 # is also how local training finds out this cluster has GPUs.
 finetune_engine_train_node_selector: "nvidia.com/gpu.present=true"
-finetune_engine_train_kubeconfig_secret: finetune-train-kubeconfig
+finetune_engine_train_kubeconfig_secret: finetune-train-kubeconfig  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 finetune_engine_train_kubeconfig_mount: /etc/finetune/kubeconfig
 # Trainer image, pinned by digest. `unsloth/unsloth:latest` moves, and a library
 # bump inside it is an API break for the trainer — trl 0.24 dropped SFTTrainer
@@ -187,7 +187,7 @@ dataprep_minio_bucket: dataprep
 # own namespace, because it joins the mesh (see finetune_namespace_labels) so
 # LiteLLM and the object store accept its pods.
 finetune_inference_namespace: finetuning-models
-finetune_inference_minio_secret: minio-internal-creds
+finetune_inference_minio_secret: minio-internal-creds  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 
 # Serving: "Deploy Model" serves a job's LoRA adapter on its base model with
 # the platform's KServe (one LLMInferenceService per model), built from the
@@ -320,7 +320,7 @@ keycloak_namespace: keycloak
 keycloak_cr_name: keycloak
 keycloak_statefulset: keycloak
 keycloak_service: keycloak-service
-keycloak_admin_secret: keycloak-admin-secret
+keycloak_admin_secret: keycloak-admin-secret  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 keycloak_relative_path: ""
 
 ###########################################################################
@@ -331,12 +331,12 @@ keycloak_relative_path: ""
 # Gateway, which terminates TLS for <base domain> and *.<base domain>.
 ###########################################################################
 toolkit_gateway_namespace: litellm
-litellm_master_key_secret: litellm-master-key
+litellm_master_key_secret: litellm-master-key  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 litellm_deployment: litellm
-langfuse_keys_secret: langfuse-api-keys
+langfuse_keys_secret: langfuse-api-keys  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 genai_gateway_url: http://litellm.litellm.svc.cluster.local:4000
 langfuse_url: http://langfuse-web.langfuse.svc.cluster.local:3000
-toolkit_hf_token_secret: hugging-face-token
+toolkit_hf_token_secret: hugging-face-token  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 platform_gateway_name: eg-gateway
 platform_gateway_namespace: envoy-gateway-system
 platform_gateway_listener: https-apex
@@ -349,8 +349,8 @@ finetune_namespace_labels:
 
 # Secret holding the gateway master key, read by the Fine-Tuning API (model
 # registration, semantic routing).
-finetune_gateway_master_key_secret: genai-gateway-master-key
+finetune_gateway_master_key_secret: genai-gateway-master-key  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 
 # Where generated passwords are kept between runs. See tasks/resolve-secrets.yml.
-finetune_state_secret: finetuning-as-a-service-secrets
+finetune_state_secret: finetuning-as-a-service-secrets  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 finetune_state_namespace: "{{ finetune_api_namespace }}"

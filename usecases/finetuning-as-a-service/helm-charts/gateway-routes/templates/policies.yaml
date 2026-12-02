@@ -32,8 +32,8 @@ spec:
     logoutPath: "{{ .Values.ui.basePath }}/logout"
     refreshToken: true
     cookieNames:
-      idToken: finetuning-as-a-service-id
-      accessToken: finetuning-as-a-service-at
+      idToken: finetuning-as-a-service-id  # checkov:skip=CKV_SECRET_6: cookie name, not a token
+      accessToken: finetuning-as-a-service-at  # checkov:skip=CKV_SECRET_6: cookie name, not a token
     # The UI's background calls get a 401 when the session has ended, rather
     # than a redirect to Keycloak that fetch() cannot follow.
     denyRedirect:

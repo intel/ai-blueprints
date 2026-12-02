@@ -1,6 +1,13 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
+  annotations:
+    # Rootless BuildKit needs these; see the container securityContext note.
+    checkov.io/skip1: CKV_K8S_20=newuidmap is setuid, so privilege escalation must stay allowed for the user namespace
+    checkov.io/skip2: CKV_K8S_37=default capabilities are needed by newuidmap inside the user namespace
+    checkov.io/skip3: CKV_K8S_28=default capabilities are needed by newuidmap inside the user namespace
+    checkov.io/skip4: CKV_K8S_40=UID 1000 is fixed by the moby/buildkit rootless image
+    checkov.io/skip5: CKV2_K8S_6=one-off build Job that needs egress to the image registry and package mirrors
   name: buildkit-celery-worker
   namespace: dataprep
 spec:
@@ -8,16 +15,24 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      # Rootless BuildKit: no privileged container and no root. The build needs
+      # no Kubernetes API access, so no service account token is mounted.
+      automountServiceAccountToken: false
       securityContext:
-        runAsUser: 0
-        runAsGroup: 0
-        fsGroup: 0
+        runAsNonRoot: true
+        # Fixed by the rootless image; another UID needs a rebuilt image.
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: buildkit
-          image: moby/buildkit:latest
+          image: moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be
           env:
+            # No PID namespace for build steps: needed when the pod is not privileged.
+            - name: BUILDKITD_FLAGS
+              value: "--oci-worker-no-process-sandbox"
             - name: http_proxy
               value: "${http_proxy}"
             - name: https_proxy
@@ -39,16 +54,20 @@ spec:
             - "--output=type=image,name=${REGISTRY_URL}/celery-worker:latest,push=true,registry.insecure=true"
             - "--opt=cache-from=type=registry,ref=${REGISTRY_URL}/celery-worker:buildcache,registry.insecure=true"
             - "--opt=cache-to=type=registry,ref=${REGISTRY_URL}/celery-worker:buildcache,mode=max,registry.insecure=true"
+          # As in BuildKit's examples/kubernetes/job.rootless.yaml. Rootless
+          # BuildKit makes a user namespace (newuidmap, a setuid helper), so
+          # seccomp/AppArmor must be Unconfined and privilege escalation and
+          # setuid capabilities cannot be dropped. This is still much less than
+          # the privileged root container it replaces.
           securityContext:
-            runAsUser: 0
-            runAsNonRoot: false
-            readOnlyRootFilesystem: false
-            privileged: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
             seccompProfile:
-              type: RuntimeDefault
-            capabilities:
-              drop:
-                - ALL
+              type: Unconfined
+            appArmorProfile:
+              type: Unconfined
+            readOnlyRootFilesystem: true
           resources:
             requests:
               cpu: "500m"
@@ -62,10 +81,28 @@ spec:
               readOnly: true
             - name: buildkit-tmp
               mountPath: /tmp
+            # The root FS is read-only, so BuildKit's state, rootlesskit's temp
+            # files, buildctl's registry config and the runtime dir each get an emptyDir.
+            - name: buildkitd
+              mountPath: /home/user/.local/share/buildkit
+            - name: buildkit-home-tmp
+              mountPath: /home/user/.local/tmp
+            - name: buildkit-docker-config
+              mountPath: /home/user/.docker
+            - name: buildkit-run
+              mountPath: /run/user/1000
       volumes:
         - name: build-context
           hostPath:
             path: $BUILD_CONTEXT
             type: Directory
         - name: buildkit-tmp
+          emptyDir: {}
+        - name: buildkitd
+          emptyDir: {}
+        - name: buildkit-run
+          emptyDir: {}
+        - name: buildkit-home-tmp
+          emptyDir: {}
+        - name: buildkit-docker-config
           emptyDir: {}
