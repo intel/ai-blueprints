@@ -5,14 +5,15 @@
 # Toolkit Manager stack that is Intel Inference Toolkit LiteLLM at
 # https://litellm.<base_domain_name>/v1 with a LiteLLM key (the host must
 # resolve to the eg-gateway IP; its certificate is self-signed by default, so
-# either set VERIFY_SSL=false on a trusted network or use a trusted cert).
+# either set VERIFY_SSL=false in config/agent-config.env on a trusted network or
+# use a trusted cert).
 #
 # Usage:
 #   export LITELLM_URL=https://litellm.solutions.ai/v1 LITELLM_API_KEY=sk-your-key
-#   export VERIFY_SSL=false
+#   # in config/agent-config.env: VERIFY_SSL=false, and UI_PASSWORD=... for sign-in
 #   docker compose up --build -d   # or: ../../deploy-usecase.sh photo-qa-agent --mode docker
 #   → http://localhost:8084
-#   (values in config/agent-config.env are used when the env vars are unset)
+#   (everything else comes from config/agent-config.env)
 ###############################################################################
 
 services:
@@ -38,9 +39,9 @@ services:
       # resolve from Docker — default to the host instead.
       LLM_BASE_URL: "${LITELLM_URL:-${LLM_BASE_URL:-http://host.docker.internal:4000/v1}}"
       LLM_API_KEY: "${LITELLM_API_KEY:-${LLM_API_KEY:-}}"
-      VERIFY_SSL: "${VERIFY_SSL:-true}"
-      UI_PASSWORD: "${UI_PASSWORD:-}"
-      CHAINLIT_AUTH_SECRET: "${CHAINLIT_AUTH_SECRET:-}"
+      # VERIFY_SSL, UI_PASSWORD and CHAINLIT_AUTH_SECRET come only from
+      # config/agent-config.env: any entry here would override the file's value,
+      # even when the shell does not set it.
       HOST: "0.0.0.0"
       PORT: "8084"
     extra_hosts:

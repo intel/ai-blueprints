@@ -238,16 +238,20 @@ kubectl port-forward -n photo-qa-agent svc/photo-qa-agent 8084:8084
 ```bash
 export LITELLM_URL=https://litellm.<base_domain_name>/v1   # LiteLLM through eg-gateway
 export LITELLM_API_KEY=<litellm-key>
-export VERIFY_SSL=false        # the gateway's certificate is self-signed by default
 
-cd usecases/photo-qa-agent && docker compose up --build -d
+cd usecases/photo-qa-agent
+# in config/agent-config.env: VERIFY_SSL=false (the gateway's certificate is
+# self-signed by default), and UI_PASSWORD=<password> to require sign-in
+docker compose up --build -d
 # or, from the repo root:  ./deploy-usecase.sh photo-qa-agent --mode docker
 #   → http://localhost:8084
 ```
 
 The `litellm.<base_domain_name>` host must resolve to the `eg-gateway` IP from the
-Docker host (e.g. via `/etc/hosts`). The UI is open in Docker mode unless you export
-`UI_PASSWORD`.
+Docker host (e.g. via `/etc/hosts`). In Docker mode `VERIFY_SSL`, `UI_PASSWORD` and
+`CHAINLIT_AUTH_SECRET` are read only from `config/agent-config.env`; the UI is open
+unless `UI_PASSWORD` is set there. That file is committed — keep a password you put
+in it out of your commits.
 
 Then open the UI, attach an image (📎), and ask about it; follow-up questions keep
 using it. Type `help` for the command list. No sample images are shipped.

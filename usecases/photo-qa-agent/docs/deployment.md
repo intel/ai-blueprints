@@ -106,8 +106,9 @@ LiteLLM only admits mesh callers from `litellm_allowed_namespaces`. Add
 # Kubernetes (in-cluster LiteLLM, route at photo-qa-agent.<base_domain_name>)
 ./deploy.sh                                     # or: ../../deploy-usecase.sh photo-qa-agent
 
-# Docker (LiteLLM through the gateway)
-LITELLM_URL=https://litellm.<base_domain_name>/v1 LITELLM_API_KEY=<key> VERIFY_SSL=false \
+# Docker (LiteLLM through the gateway; VERIFY_SSL=false and UI_PASSWORD go in
+# config/agent-config.env)
+LITELLM_URL=https://litellm.<base_domain_name>/v1 LITELLM_API_KEY=<key> \
   docker compose up --build -d
 ```
 
