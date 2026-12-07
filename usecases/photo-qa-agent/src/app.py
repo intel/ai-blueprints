@@ -181,7 +181,12 @@ async def handle_command(client: AsyncOpenAI, command: str) -> bool:
 
 @cl.on_message
 async def main(message: cl.Message) -> None:
-    client: AsyncOpenAI = cl.user_session.get("client")
+    # Chainlit calls on_chat_end (which closes the client) on a temporary disconnect,
+    # then restores the session without on_chat_start: recreate a closed client.
+    client: Optional[AsyncOpenAI] = cl.user_session.get("client")
+    if client is None or client.is_closed():
+        client = gateway.make_client()
+        cl.user_session.set("client", client)
     if await handle_command(client, message.content.strip().lower()):
         return
 
