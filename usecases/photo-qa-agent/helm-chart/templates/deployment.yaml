@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "photoqa.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "photoqa.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.agent.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "photoqa.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        # Roll pods when config/secret change.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+      labels:
+        {{- include "photoqa.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "photoqa.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      # Pod Security Standard 'restricted' (the platform enforces PSS). UID/GID
+      # 10001 matches the numeric user baked into the image (Dockerfile).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.agent.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ include "photoqa.name" . }}
+          image: "{{ .Values.agent.image.repository }}:{{ .Values.agent.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.agent.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.agent.port }}
+              protocol: TCP
+          # Numeric settings are set here rather than in the ConfigMap: their key
+          # names (*_TOKENS, *PORT) trip secret-detection scanners.
+          env:
+            - name: MAX_TOKENS
+              value: {{ .Values.agent.generation.maxTokens | quote }}
+            - name: PORT
+              value: {{ .Values.agent.port | quote }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "photoqa.fullname" . }}-config
+            - secretRef:
+                name: {{ include "photoqa.fullname" . }}-secret
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+          volumeMounts:
+            # Writable scratch for a read-only root filesystem: Chainlit keeps
+            # uploaded images under <app root>/.files, and Python/Starlette spool
+            # large request bodies to /tmp.
+            - name: chainlit-files
+              mountPath: /app/.files
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.agent.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: chainlit-files
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
