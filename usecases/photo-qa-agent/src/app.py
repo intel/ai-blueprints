@@ -251,12 +251,19 @@ async def main(message: cl.Message) -> None:
         await pending.update()
         return
 
-    pending.content = ui.route_card(key, text, decision, model, skipped, started["header_latency"])
-    await pending.update()
+    try:
+        pending.content = ui.route_card(key, text, decision, model, skipped,
+                                        started["header_latency"])
+        await pending.update()
 
-    out = cl.Message(content="", author=model.split("/")[-1])
-    await out.send()
-    result = await gateway.consume_stream(started, out)
+        out = cl.Message(content="", author=model.split("/")[-1])
+        await out.send()
+        result = await gateway.consume_stream(started, out)
+    except BaseException:
+        # Stop cancels this handler, not the stream reader: stop the reader and close
+        # the response so the model stops generating, then let the cancellation through.
+        await gateway.stop_stream(started)
+        raise
     if result["error"] is not None:
         exc = result["error"]
         await out.stream_token(f"\n\n❌ **Stream ended early** — `{type(exc).__name__}: {exc}`")

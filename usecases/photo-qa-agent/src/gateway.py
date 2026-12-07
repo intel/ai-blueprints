@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import mimetypes
 import os
@@ -187,7 +188,20 @@ async def start_stream(client: AsyncOpenAI, messages: List[Dict[str, Any]], mode
             await queue.put(None)
 
     return {"queue": queue, "task": asyncio.create_task(_drain()), "state": state,
-            "header_latency": header_latency}
+            "stream": stream, "header_latency": header_latency}
+
+
+async def stop_stream(started: Dict[str, Any]) -> None:
+    """Stop a stream nobody reads any more: cancel the reader, close the HTTP response.
+
+    The reader is a separate task, so cancelling the message handler (Chainlit's
+    Stop button) does not stop it; without this the model keeps generating.
+    """
+    started["task"].cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await started["task"]
+    with contextlib.suppress(Exception):
+        await started["stream"].close()
 
 
 async def consume_stream(started: Dict[str, Any], out: cl.Message) -> Dict[str, Any]:
