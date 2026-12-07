@@ -23,7 +23,8 @@
 # Environment variables (all optional — auto-discovered from the cluster or
 # prompted; other defaults come from config/agent-config.env, the environment wins):
 #   CLUSTER_URL           Toolkit Manager base_domain_name, e.g. solutions.ai (from eg-gateway)
-#   LLM_API_KEY           LiteLLM key (alias OPENAI_API_KEY; default: litellm-master-key)
+#   LLM_API_KEY           LiteLLM key (aliases OPENAI_API_KEY, LITELLM_API_KEY,
+#                         LITELLM_MASTER_KEY; default: litellm-master-key)
 #   LLM_BASE_URL          Override LiteLLM URL (alias OPENAI_BASE_URL; default: in-cluster)
 #   EMBEDDING_MODEL       bge encoder name in LiteLLM   (bge-base-en)
 #   QWEN_EMBEDDING_MODEL  Qwen3 encoder name in LiteLLM (qwen3-embedding-0-6b)
