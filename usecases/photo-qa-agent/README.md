@@ -306,6 +306,10 @@ send OCR to Qwen3-VL when InternVL3 is not deployed:
 export CATEGORY_MODELS="RETRIEVAL=qwen3-vl-2b;OCR=internvl3-2b|qwen3-vl-2b"
 ```
 
+Exported variables apply to `deploy.sh` (Kubernetes) and to a local `python src/main.py`
+run. In Docker mode, set them in `config/agent-config.env` instead: Compose passes only
+that file's values to the container.
+
 ---
 
 ## 5. Interfaces
