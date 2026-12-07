@@ -42,7 +42,9 @@ assistant_message_autoscroll = true
 auto_tag_thread = true
 
 # Allow users to edit their own messages
-edit_message = true
+# Off: the model's history (app.py) is append-only, so an edit would leave the
+# replaced question and answers in what the model sees.
+edit_message = false
 
 # Allow users to share threads (backend + UI). Requires an app-defined on_shared_thread_view callback.
 allow_thread_sharing = false
