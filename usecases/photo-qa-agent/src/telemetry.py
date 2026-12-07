@@ -10,6 +10,7 @@ container image does not ship — they appear when the app runs on a deploy node
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -44,10 +45,21 @@ async def _run(cmd: List[str], timeout: float = 10) -> Tuple[int, str]:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
         )
+    except Exception as exc:  # noqa: BLE001 - e.g. kubectl not installed
+        return 1, f"{type(exc).__name__}: {exc}"
+    try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
         return proc.returncode or 0, out.decode(errors="replace").strip()
     except Exception as exc:  # noqa: BLE001
         return 1, f"{type(exc).__name__}: {exc}"
+    finally:
+        # Still running after a timeout, an error or a cancellation: kill and reap it,
+        # so hung kubectl calls do not pile up.
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
 
 
 # ------------------------------------------------------------------- /proc
