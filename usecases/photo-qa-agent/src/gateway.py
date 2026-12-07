@@ -126,6 +126,16 @@ def trim_history(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def latest_image_url(history: List[Dict[str, Any]]) -> Optional[str]:
+    """The most recent image the user sent in this conversation, if any."""
+    for msg in reversed(history):
+        if msg.get("role") == "user" and isinstance(msg.get("content"), list):
+            for part in msg["content"]:
+                if part.get("type") == "image_url":
+                    return part["image_url"]["url"]
+    return None
+
+
 # ------------------------------------------------------------------- streaming
 
 

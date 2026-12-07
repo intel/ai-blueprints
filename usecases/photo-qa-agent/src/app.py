@@ -217,20 +217,27 @@ async def main(message: cl.Message) -> None:
     record: Dict[str, Any] = {"router": key, "category": decision["category"], "model": model,
                               "classify": decision["latency"], "elapsed": 0.0}
 
+    history: List[Dict[str, Any]] = cl.user_session.get("history") or []
+    content: Any = ([{"type": "text", "text": text}] + parts) if parts else text
+
     if model in config.EMBED_BACKENDS:
-        image_url = parts[0]["image_url"]["url"] if parts else None
+        # This message's image, else the latest one in the conversation.
+        image_url = parts[0]["image_url"]["url"] if parts else gateway.latest_image_url(history)
         try:
             body, elapsed = await gateway.retrieval_turn(client, model, text, image_url)
         except Exception as exc:  # noqa: BLE001
             body, elapsed = f"❌ **Embedding request failed** — `{type(exc).__name__}: {exc}`", 0.0
+        else:
+            # Keep the turn, and any new image, so later questions see it.
+            cl.user_session.set("history", gateway.trim_history(history + [
+                {"role": "user", "content": content},
+                {"role": "assistant", "content": "(Returned a retrieval embedding for this request.)"},
+            ]))
         record["elapsed"] = elapsed
         turns.append(record)
         cl.user_session.set("turns", turns)
         await cl.Message(content=body + telemetry.turn_telemetry(before)).send()
         return
-
-    history: List[Dict[str, Any]] = cl.user_session.get("history") or []
-    content: Any = ([{"type": "text", "text": text}] + parts) if parts else text
     # Build the request on a copy: the saved history changes only once the turn
     # has an answer, so a failed request keeps the previous image.
     request_history = gateway.trim_history(history + [{"role": "user", "content": content}])
