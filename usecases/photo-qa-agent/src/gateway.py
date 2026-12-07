@@ -102,10 +102,15 @@ def trim_history(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     Resending every image on every turn makes CPU latency grow without bound,
     so only the newest KEEP_IMAGE_TURNS image-bearing turns keep their image;
     older ones keep their text and a placeholder.
+
+    Returns a new list. The caller's messages are never modified: a trimmed
+    message is replaced by a copy, so a request that fails can leave the saved
+    history, and its images, as they were.
     """
-    history = history[-config.MAX_HISTORY_MESSAGES:]
+    out = list(history[-config.MAX_HISTORY_MESSAGES:])
     kept = 0
-    for msg in reversed(history):
+    for i in range(len(out) - 1, -1, -1):
+        msg = out[i]
         if msg.get("role") != "user" or not isinstance(msg.get("content"), list):
             continue
         if not any(p.get("type") == "image_url" for p in msg["content"]):
@@ -113,12 +118,12 @@ def trim_history(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         kept += 1
         if kept <= max(0, config.KEEP_IMAGE_TURNS):
             continue
-        msg["content"] = [
+        out[i] = {**msg, "content": [
             p if p.get("type") == "text"
             else {"type": "text", "text": "[earlier image omitted from history]"}
             for p in msg["content"]
-        ]
-    return history
+        ]}
+    return out
 
 
 # ------------------------------------------------------------------- streaming

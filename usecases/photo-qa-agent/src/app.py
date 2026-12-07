@@ -231,14 +231,13 @@ async def main(message: cl.Message) -> None:
 
     history: List[Dict[str, Any]] = cl.user_session.get("history") or []
     content: Any = ([{"type": "text", "text": text}] + parts) if parts else text
-    history.append({"role": "user", "content": content})
-    history = gateway.trim_history(history)
+    # Build the request on a copy: the saved history changes only once the turn
+    # has an answer, so a failed request keeps the previous image.
+    request_history = gateway.trim_history(history + [{"role": "user", "content": content}])
 
     try:
-        started = await gateway.start_stream(client, history, model)
+        started = await gateway.start_stream(client, request_history, model)
     except Exception as exc:  # noqa: BLE001 - show LiteLLM's error verbatim
-        history.pop()
-        cl.user_session.set("history", history)
         pending.content += (f"\n\n❌ **Request to `{model}` failed** — `{type(exc).__name__}: {exc}`"
                             f"\n\n*Is it registered in LiteLLM? Type `models`, or remap it "
                             f"with `CATEGORY_MODELS`.*")
@@ -255,11 +254,12 @@ async def main(message: cl.Message) -> None:
         exc = result["error"]
         await out.stream_token(f"\n\n❌ **Stream ended early** — `{type(exc).__name__}: {exc}`")
 
+    # Save the turn only when the model answered; otherwise the saved history,
+    # and its image, stays as it was.
     if out.content:
-        history.append({"role": "assistant", "content": out.content})
-    else:
-        history.pop()
-    cl.user_session.set("history", history)
+        cl.user_session.set(
+            "history", request_history + [{"role": "assistant", "content": out.content}]
+        )
 
     record.update(elapsed=result["elapsed"], ttft=result.get("ttft"))
     if result.get("completion_tokens") and result.get("ttft") and result["elapsed"] > result["ttft"]:
