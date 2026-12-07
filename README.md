@@ -74,6 +74,7 @@ cluster (most endpoints are auto-discovered), and deploy.
       │   • deep-research-agent      │
       │   • ptp-sync-rca (SMO + vDU) │
       │   • unified-decision-gate    │
+      │   • photo-qa-agent           │
       │   • (your use case here)     │
       └──────────────────────────────┘
 ```
@@ -149,6 +150,7 @@ in-cluster service URLs.
 | [deep-research-agent](usecases/deep-research-agent/) | Intel® Agent Toolkit | Autonomous web-research agent (LangGraph) that searches the web (Tavily key required), scores sources and writes a cited report, streamed over SSE; host `deep-research-agent.<base>` (+ optional `-dashboard`) | 8081 (UI + API), 8082 (dashboard) | [README](usecases/deep-research-agent/README.md) |
 | [ptp-sync-rca](usecases/ptp-sync-rca/) | Intel® Agent Toolkit | Root-cause reports for PTP-synchronised RAN base stations, in two halves that `--mode` picks. `--mode kubernetes` deploys the SMO half: the receiver and RCA analyst over LiteLLM (team notes + optional Enterprise RAG), the incident wall, the ssh tunnel to the station and the lab. `--mode docker` deploys the vDU half on the station: a deterministic detector over the `ptp4l`/`phc2sys` logs, read-only diagnostics over MCP, and a small evidence model. **A simulated station is the default**, so no PTP hardware is needed; `PTP_SIMULATION=false` / `NP_SIMULATE=false` for a real one | SMO: 8090 (receiver), 8092 (wall), 8084 (lab), by port-forward; vDU: 8081 (station), 8083 (tools), loopback only | [README](usecases/ptp-sync-rca/README.md) |
 | [unified-decision-gate](usecases/unified-decision-gate/) | Intel® Agent Toolkit | A fast System-1 decision model (Qwen3-0.6B on vLLM `/v1/systemone`, deployed by Model Manager) in front of an LLM agent: it answers what it is sure of with no LLM call and sends the rest to the agent; banking assistant + FastMCP tools as the example; needs the `qwen3-0-6b-system1` catalog model | 8090 (gate: chat completions + DevUI) | [README](usecases/unified-decision-gate/README.md) |
+| [photo-qa-agent](usecases/photo-qa-agent/) | Intel® Inference Toolkit | Multimodal model-routing demo on Xeon: a per-question classifier picks the vision-language model best suited to each image question (scene / OCR / grounding / retrieval / general) and calls it through the toolkit's LiteLLM gateway; sign-in password generated at deploy, host `photo-qa-agent.<base>` | 8084 (UI) | [README](usecases/photo-qa-agent/README.md) |
 
 > **Categories** group blueprints by the primary capability they demonstrate
 > (e.g. `Intel® Agent Toolkit`, `Intel® Inference Toolkit`, `RAG`). Adding a use case? Pick or propose
@@ -291,7 +293,9 @@ and warns if the namespace is not yet in `litellm_allowed_namespaces`.
     │       ├── docker-compose.yml # feed, tool server, station, evidence model
     │       ├── examples/
     │       └── src/           # pipeline/ (stdlib Python, both halves), Dockerfile, run.sh
-    └── unified-decision-gate/  # System-1 gate in front of the banking agent
+    ├── unified-decision-gate/  # System-1 gate in front of the banking agent
+    │   └── ...
+    └── photo-qa-agent/        # multimodal model routing over LiteLLM
         └── ...
 ```
 
@@ -323,7 +327,8 @@ use case README.
 
 - **Demo-level authentication only.** Where a blueprint has auth, it is a single
   shared token: a bearer token generated at deploy time for coding-agent-maf,
-  banking-assistant and coding-agent, and optional `API_KEYS` for
+  banking-assistant and coding-agent, a single sign-in password (generated at
+  deploy time) for photo-qa-agent, and optional `API_KEYS` for
   deep-research-agent. **customer-support-agent has no authentication at all.**
   There is no user management, SSO, role-based access, rate limiting, or audit logging.
 - **Banking assistant has no per-user authorization.** Any caller can query any

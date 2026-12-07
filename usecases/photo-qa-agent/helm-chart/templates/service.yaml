@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "photoqa.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "photoqa.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type | default "ClusterIP" }}
+  selector:
+    {{- include "photoqa.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.agent.port }}
+      targetPort: http
+      protocol: TCP
+      {{- if and (eq (.Values.service.type | default "ClusterIP") "NodePort") .Values.service.nodePort }}
+      nodePort: {{ .Values.service.nodePort }}
+      {{- end }}

@@ -1,0 +1,17 @@
+apiVersion: v2
+name: photo-qa-agent
+description: >-
+  Conversational image understanding on Xeon: each question is labelled by an
+  embedding classifier (bge-base-en-v1.5 or Qwen3-Embedding-0.6B) and the
+  category picks the vision-language model that answers, through LiteLLM
+  (Intel Inference Toolkit). Chainlit UI. Deploys no models.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords:
+  - ai
+  - agent
+  - vision
+  - multimodal
+  - routing
+  - chainlit
