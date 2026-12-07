@@ -1,0 +1,102 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+#
+# One driver run in the evaluation namespace (deploy / measure; the search does not run in the cluster).
+# Replace EVAL_NS (the evaluation namespace), RUN_ID, CONFIG and TAG; one Job per run id, never retried.
+#   measure:  args ["measure", "configs/<bp>-measure.json", "--run-id", "<id>"]
+#   deploy:   args ["deploy",  "configs/<bp>-measure.json", "--arm", "<arm>", "--releases", "<r1,r2>"]
+#   report:   args ["report",  "/results/<id>", "configs/<bp>-report.json"]
+#   sed s/EVAL_NS/<eval-ns>/g driver-rbac.yaml | kubectl apply -f -   (likewise driver-networkpolicy.yaml,
+#       results-pvc.yaml)
+#   kubectl -n <eval-ns> create secret generic agent-optimizer-devui --from-literal=DEVUI_AUTH_TOKEN=<token>
+#       (banking only: the token the banking slots were installed with, agent.devuiAuthToken)
+#   kubectl apply -f driver-job.yaml   (after the replacements)
+# Keep the label agent-optimizer/role=driver: it must match the slots' evaluation.driverPodLabels.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agent-optimizer-RUN_ID
+  namespace: EVAL_NS
+  annotations:
+    checkov.io/skip1: CKV_K8S_43=the image is built on the cluster node, so there is no registry digest
+    checkov.io/skip2: CKV_K8S_15=the image is built on the cluster node and is never pulled
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        agent-optimizer/role: driver
+    spec:
+      serviceAccountName: agent-optimizer-driver
+      automountServiceAccountToken: false   # the token is mounted explicitly below (kube-api-access)
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: driver
+          image: agent-optimizer-driver:TAG
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            capabilities:
+              drop: ["ALL"]
+          args: ["measure", "configs/CONFIG.json", "--run-id", "RUN_ID"]
+          env:
+            - name: KUBE_SA_DIR
+              value: /var/run/agent-optimizer/kube
+            - name: DEVUI_AUTH_TOKEN_FILE
+              value: /var/run/agent-optimizer/devui/DEVUI_AUTH_TOKEN
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          volumeMounts:
+            - name: results
+              mountPath: /results
+            - name: tmp
+              mountPath: /tmp
+            - name: kube-api-access
+              mountPath: /var/run/agent-optimizer/kube
+              readOnly: true
+            - name: devui
+              mountPath: /var/run/agent-optimizer/devui
+              readOnly: true
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 2Gi
+      volumes:
+        - name: results
+          persistentVolumeClaim:
+            claimName: agent-optimizer-results
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3607
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        - name: devui
+          secret:
+            secretName: agent-optimizer-devui
+            optional: true
