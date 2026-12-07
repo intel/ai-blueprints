@@ -42,13 +42,21 @@ spec:
             - name: http
               containerPort: {{ .Values.agent.port }}
               protocol: TCP
-          # Numeric settings are set here rather than in the ConfigMap: their key
-          # names (*_TOKENS, *PORT) trip secret-detection scanners.
+          # Set here rather than in the ConfigMap: these key names trip
+          # secret-detection scanners (e.g. Trivy KSV-01010), though none is secret.
           env:
             - name: MAX_TOKENS
               value: {{ .Values.agent.generation.maxTokens | quote }}
             - name: PORT
               value: {{ .Values.agent.port | quote }}
+            - name: REQUEST_TIMEOUT
+              value: {{ .Values.agent.llm.requestTimeout | quote }}
+            - name: EMBED_FIT_TIMEOUT
+              value: {{ .Values.agent.router.fitTimeout | quote }}
+            - name: IMAGE_MAX_PX
+              value: {{ .Values.agent.generation.imageMaxPx | quote }}
+            - name: UI_USERNAME
+              value: {{ .Values.agent.ui.username | quote }}
           envFrom:
             - configMapRef:
                 name: {{ include "photoqa.fullname" . }}-config

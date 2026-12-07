@@ -9,7 +9,6 @@ data:
   # --- LiteLLM — no models are deployed by this chart ---
   LLM_BASE_URL: {{ .Values.agent.llm.baseUrl | quote }}
   VERIFY_SSL: {{ .Values.agent.llm.verifySsl | quote }}
-  REQUEST_TIMEOUT: {{ .Values.agent.llm.requestTimeout | quote }}
   # --- Layer 1 ---
   DEFAULT_ROUTER: {{ .Values.agent.router.default | quote }}
   EMBEDDING_MODEL: {{ .Values.agent.router.bgeModel | quote }}
@@ -18,14 +17,12 @@ data:
   QWEN_EMBED_THRESHOLD: {{ .Values.agent.router.qwenThreshold | quote }}
   QWEN_EMBED_QUERY_PREFIX: {{ .Values.agent.router.qwenQueryPrefix | quote }}
   CLASSIFIER_TIMEOUT: {{ .Values.agent.router.classifierTimeout | quote }}
-  EMBED_FIT_TIMEOUT: {{ .Values.agent.router.fitTimeout | quote }}
   # --- Layer 2 ---
   CATEGORY_MODELS: {{ .Values.agent.categoryModels | quote }}
   VLM_BACKENDS: {{ .Values.agent.vlmBackends | quote }}
   EMBED_BACKENDS: {{ .Values.agent.embedBackends | quote }}
-  # --- Generation (MAX_TOKENS is set on the Deployment) ---
+  # --- Generation (MAX_TOKENS and IMAGE_MAX_PX are set on the Deployment) ---
   TEMPERATURE: {{ .Values.agent.generation.temperature | quote }}
-  IMAGE_MAX_PX: {{ .Values.agent.generation.imageMaxPx | quote }}
   KEEP_IMAGE_TURNS: {{ .Values.agent.generation.keepImageTurns | quote }}
   MAX_HISTORY_MESSAGES: {{ .Values.agent.generation.maxHistoryMessages | quote }}
   # --- Telemetry ---
@@ -34,7 +31,6 @@ data:
   # The image ships no kubectl and the pod has no API token.
   KUBECTL_TELEMETRY: "off"
   # --- Server ---
-  UI_USERNAME: {{ .Values.agent.ui.username | quote }}
   HOST: "0.0.0.0"
   # --- Proxy bypass for cluster-internal traffic ---
   NO_PROXY: {{ .Values.agent.noProxy | quote }}
