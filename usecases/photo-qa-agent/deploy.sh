@@ -198,7 +198,7 @@ echo ""
 # Accept the dispatcher's OPENAI_* names as aliases (before the config file
 # fills in its in-cluster default).
 LLM_BASE_URL="${LLM_BASE_URL:-${OPENAI_BASE_URL:-}}"
-LLM_API_KEY="${LLM_API_KEY:-${OPENAI_API_KEY:-}}"
+LLM_API_KEY="${LLM_API_KEY:-${OPENAI_API_KEY:-${LITELLM_API_KEY:-${LITELLM_MASTER_KEY:-}}}}"
 
 load_env_file
 
