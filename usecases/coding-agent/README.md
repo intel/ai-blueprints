@@ -84,7 +84,7 @@ use case. See the [Toolkit Manager setup guide](../../docs/toolkit-manager-setup
 | LLM model (tool-calling capable) | — | `llm_services_autodeploy_models` (default `["qwen2-5-coder-14b"]`) |
 | LiteLLM access from this namespace | — | add `coding-agent` to `litellm_allowed_namespaces` |
 | Langfuse (optional) | `langfuse` | installed by Intel® Inference Toolkit |
-| KubeRay (optional) | `ray-system` | `kuberay_enabled`, plus `kuberay_ray_image: rayproject/ray:2.56.0-py312` to match the agent's Ray client (~=2.56.0) |
+| KubeRay (optional) | `ray-system` | `kuberay_enabled`, plus `kuberay_ray_image: rayproject/ray:2.57.0-py312` to match the agent's Ray client (~=2.57.0) |
 
 Verify all prerequisites are up:
 

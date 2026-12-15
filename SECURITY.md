@@ -46,6 +46,6 @@ rationale is traceable; they are not open action items.
   in-cluster with no public ingress on the dashboard (8265) or client (10001)
   ports.
 - **Decision:** Accepted, mitigated by network isolation. The Ray client is
-  pinned to `~=2.56.0` (coding-agent-maf, coding-agent, customer-support-agent),
+  pinned to `~=2.57.0` (coding-agent-maf, coding-agent, customer-support-agent),
   which clears all other Ray advisories (CVE-2025-34351,
-  CVE-2025-62593, CVE-2025-1979, CVE-2026-57516, CVE-2026-27482, CVE-2026-41486).
+  CVE-2025-62593, CVE-2025-1979, CVE-2026-57516, CVE-2026-27482, CVE-2026-41486, CVE-2026-126195).
