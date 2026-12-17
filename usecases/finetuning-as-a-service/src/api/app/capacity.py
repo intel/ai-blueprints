@@ -103,14 +103,14 @@ def _container_requests(pod: Dict[str, Any]) -> Tuple[int, int]:
     spec = pod.get("spec") or {}
     cpu = mem = 0
     for container in spec.get("containers") or []:
-        requests = ((container.get("resources") or {}).get("requests")) or {}
-        cpu += _safe_cpu(requests.get("cpu"))
-        mem += _safe_mem(requests.get("memory"))
+        reqs = ((container.get("resources") or {}).get("requests")) or {}
+        cpu += _safe_cpu(reqs.get("cpu"))
+        mem += _safe_mem(reqs.get("memory"))
 
     init_cpu = init_mem = 0
     for container in spec.get("initContainers") or []:
-        requests = ((container.get("resources") or {}).get("requests")) or {}
-        c, m = _safe_cpu(requests.get("cpu")), _safe_mem(requests.get("memory"))
+        reqs = ((container.get("resources") or {}).get("requests")) or {}
+        c, m = _safe_cpu(reqs.get("cpu")), _safe_mem(reqs.get("memory"))
         if container.get("restartPolicy") == "Always":
             cpu += c
             mem += m

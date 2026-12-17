@@ -212,9 +212,9 @@ class GatewaySettings(BaseSettings):
     restart_on_apply: bool = Field(
         default=True, description="Restart the gateway after changing the router so the change takes effect"
     )
-    namespace: str = Field(default="genai-gateway", description="Namespace the gateway runs in")
+    namespace: str = Field(default="litellm", description="Namespace the gateway runs in")
     deployment: str = Field(
-        default="genai-gateway-deployment", description="Gateway Deployment to restart on apply"
+        default="litellm", description="Gateway Deployment to restart on apply"
     )
 
 

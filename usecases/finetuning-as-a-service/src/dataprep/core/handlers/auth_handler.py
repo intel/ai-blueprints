@@ -28,9 +28,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_USER = "default"
 
 # Must match the Fine-Tuning API (app/job_token.py).
-JOB_TOKEN_PREFIX = "ftjob_"
-JOB_TOKEN_ISSUER = "finetuning-api"
-JOB_TOKEN_AUDIENCE = "dataprep-files"
+JOB_TOKEN_PREFIX = "ftjob_"  # nosec B105 - token prefix, not a secret
+JOB_TOKEN_ISSUER = "finetuning-api"  # nosec B105 - issuer name, not a secret
+JOB_TOKEN_AUDIENCE = "dataprep-files"  # nosec B105 - audience name, not a secret
 
 # The only file operations a training job performs: read its dataset (metadata
 # for the real filename, then the content) and upload the trained model.

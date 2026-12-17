@@ -59,16 +59,9 @@ export const queryClient = new QueryClient({
       notifyOnChangeProps: ['data', 'error', 'isLoading', 'isFetching'],
     },
     mutations: {
-      retry: (failureCount, error) => {
-        const code = getErrorCode(error);
-        const status = getErrorStatus(error);
-
-        if (code === 'HTTP_ERROR' && status && status >= 400 && status < 500) {
-          return false;
-        }
-        return failureCount < 2;
-      },
-      retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 10000),
+      // No automatic retries: job creation, Data Prep submission and uploads are
+      // not idempotent, so a retry after a lost response would create a duplicate.
+      retry: false,
       onError: () => {
       },
     },

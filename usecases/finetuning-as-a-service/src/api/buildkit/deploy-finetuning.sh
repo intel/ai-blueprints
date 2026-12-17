@@ -11,7 +11,7 @@ BUILD_CONTEXT="$(cd "$SCRIPT_DIR/.." && pwd)"
 export BUILD_CONTEXT
 export REGISTRY_URL="${REGISTRY_URL:-registry.kube-system.svc.cluster.local:5000}"
 export IMAGE_TAG="${IMAGE_TAG:-latest}"
-export NAMESPACE="${NAMESPACE:-finetuning}"
+export NAMESPACE="${NAMESPACE:-finetuning-build}"
 
 echo "Building with context: $BUILD_CONTEXT"
 echo "Registry: $REGISTRY_URL"
@@ -46,6 +46,7 @@ export http_proxy="${http_proxy:-}"
 export https_proxy="${https_proxy:-}"
 export no_proxy="${no_proxy:-}"
 envsubst < "$SCRIPT_DIR/buildkit-job.yaml" | kubectl apply -f -
+"$SCRIPT_DIR/../../../scripts/buildkit-send-context.sh" "${NAMESPACE}" buildkit-finetuning-service "$BUILD_CONTEXT"
 
 echo ""
 echo "BuildKit job created successfully"

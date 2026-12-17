@@ -28,14 +28,32 @@ spec:
         runAsNonRoot: {{ .Values.securityContext.runAsNonRoot }}
         runAsUser: {{ .Values.securityContext.runAsUser }}
         fsGroup: {{ .Values.securityContext.fsGroup }}
+        seccompProfile:
+          type: RuntimeDefault
       {{- end }}
       {{- if .Values.app.terminationGracePeriodSeconds }}
       terminationGracePeriodSeconds: {{ .Values.app.terminationGracePeriodSeconds }}
       {{- end }}
       initContainers:
         - name: wait-for-postgresql
-          image: busybox:1.36
-          command: ['sh', '-c', 'until nc -z finetuning-service-postgresql.finetuning-api.svc.cluster.local 5432; do echo waiting for postgresql; sleep 2; done;']
+          image: {{ .Values.waitForDatabase.image }}
+          command:
+            - sh
+            - -c
+            - until nc -z {{ .Values.waitForDatabase.host }} {{ .Values.waitForDatabase.port }}; do echo waiting for postgresql; sleep 2; done;
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "50m"
+            limits:
+              memory: "64Mi"
+              cpu: "100m"
       containers:
         - name: {{ .Chart.Name }}
           image: "{{ .Values.app.image.repository }}:{{ .Values.app.image.tag }}"

@@ -12,3 +12,11 @@ persistence:
   storageClass: ""
   accessMode: ReadWriteOnce
   size: 10Gi
+
+# Only these pods (by their "app" label, in this namespace) may reach the broker.
+networkPolicy:
+  enabled: true
+  ambientMesh: false
+  clientAppLabels:
+    - data-prep-backend
+    - dataprep-celery-worker

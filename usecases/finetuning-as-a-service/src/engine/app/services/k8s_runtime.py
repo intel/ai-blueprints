@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import json
 import logging
 import os
@@ -580,6 +581,12 @@ class GpuSlotPool:
             logger.info(f"Job {job_id} waiting for a free GPU slot")
             try:
                 await waiter
+            except asyncio.CancelledError:
+                # Woken by release() but cancelled before resuming: the slot is
+                # still free, so hand the wake-up on rather than lose it.
+                if waiter.done() and not waiter.cancelled() and self._free:
+                    self._wake_next_waiter()
+                raise
             finally:
                 if waiter in self._waiters:
                     self._waiters.remove(waiter)
@@ -830,7 +837,7 @@ def _job_manifest(run: _Run, bundle_name: str, spec_cm: str, secret_name: str) -
                              "readOnly": True},
                             {"name": "job-secret", "mountPath": "/etc/ft/secret",
                              "readOnly": True},
-                            {"name": "dshm", "mountPath": "/dev/shm"},
+                            {"name": "dshm", "mountPath": "/dev/shm"},  # nosec B108 - shared-memory emptyDir for PyTorch
                             {"name": "worker", "mountPath": "/opt/ft"},
                         ],
                     }],
@@ -1168,9 +1175,16 @@ async def _wait_for_pod(run: _Run, progress_callback=None) -> k8s.V1Pod:
         await asyncio.sleep(3)
 
 
-def _read_log_lines(pod_name: str, since_seconds: Optional[int], sink) -> None:
+def _read_log_lines(
+    pod_name: str,
+    since_seconds: Optional[int],
+    sink,
+    stop: Optional[threading.Event] = None,
+) -> None:
     """
     Stream one pod log connection, calling *sink* per line. Blocking.
+
+    Returns early, between chunks, once *stop* is set.
 
     Reads raw chunks and splits them, rather than trusting the client to hand
     back whole lines: the trainer's output contains very long progress-bar lines
@@ -1189,6 +1203,8 @@ def _read_log_lines(pod_name: str, since_seconds: Optional[int], sink) -> None:
     buffer = b""
     try:
         for chunk in response.stream(amt=65536, decode_content=False):
+            if stop is not None and stop.is_set():
+                return
             buffer += chunk
             while b"\n" in buffer:
                 raw, _, buffer = buffer.partition(b"\n")
@@ -1225,27 +1241,45 @@ async def _relay_output(
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue(maxsize=2048)
     _DONE = object()
+    # Set when the consumer below exits (done, error or cancelled), so the
+    # reader thread stops instead of blocking forever on a full queue.
+    stop = threading.Event()
+
+    class _Stopped(Exception):
+        pass
+
+    def deliver(item) -> None:
+        future = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
+        while True:
+            try:
+                future.result(timeout=1)
+                return
+            except concurrent.futures.TimeoutError:
+                if stop.is_set():
+                    future.cancel()
+                    raise _Stopped()
 
     def pump() -> None:
         since: Optional[int] = None
-        while True:
-            try:
-                _read_log_lines(
-                    run.pod_name, since,
-                    lambda line: asyncio.run_coroutine_threadsafe(
-                        queue.put(line), loop
-                    ).result(),
-                )
-                break  # stream closed cleanly: the container has exited
-            except Exception as exc:
-                if not _RUNS.get(run.job_id):
-                    break  # the run is being torn down
-                logger.info(
-                    f"Job {run.job_id} - log stream interrupted ({exc}); reconnecting"
-                )
-                since = 5
-                time.sleep(2)
-        asyncio.run_coroutine_threadsafe(queue.put(_DONE), loop).result()
+        try:
+            while not stop.is_set():
+                try:
+                    _read_log_lines(run.pod_name, since, deliver, stop)
+                    break  # stream closed cleanly: the container has exited
+                except _Stopped:
+                    return
+                except Exception as exc:
+                    if stop.is_set() or not _RUNS.get(run.job_id):
+                        break  # the run is being torn down
+                    logger.info(
+                        f"Job {run.job_id} - log stream interrupted ({exc}); reconnecting"
+                    )
+                    since = 5
+                    stop.wait(2)
+            if not stop.is_set():
+                deliver(_DONE)
+        except _Stopped:
+            return
 
     pump_task = asyncio.create_task(asyncio.to_thread(pump))
 
@@ -1279,7 +1313,11 @@ async def _relay_output(
             elif "Traceback (most recent call last)" in line or line.startswith("ERROR"):
                 logger.error(f"Job {run.job_id} - {line}")
     finally:
-        pump_task.cancel()
+        stop.set()
+        # A thread waiting on the full queue exits within a second. One waiting
+        # in a network read exits at its next chunk or read timeout; don't hold
+        # the caller for that.
+        await asyncio.wait({pump_task}, timeout=5)
 
 
 def _read_result(run: _Run) -> Optional[Dict]:
@@ -1703,20 +1741,37 @@ async def execute_finetuning(
 
     watcher: Optional[asyncio.Task] = None
     relay: Optional[asyncio.Task] = None
+    create_job: Optional[asyncio.Future] = None
+    create_objects: Optional[asyncio.Future] = None
     created_objects = False
+    # True from the moment the Job exists until it has concluded. Anything that
+    # leaves this function in between (cancel, a pod that cannot start, a
+    # pending timeout) must delete the Job, or it keeps holding a GPU.
+    job_live = False
     start = time.time()
 
     try:
         bundle = await asyncio.to_thread(_ensure_worker_bundle)
         spec = _spec_payload(run, model_name, input_file_id, username, params)
 
-        await asyncio.to_thread(_create_job_objects, run, spec, bearer_token)
+        # Same lifecycle as the Job below: mark before creating (a cancel or a
+        # half-done create must still clean up), shield, and settle in finally.
+        create_objects = asyncio.ensure_future(asyncio.to_thread(
+            _create_job_objects, run, spec, bearer_token
+        ))
         created_objects = True
+        await asyncio.shield(create_objects)
 
         manifest = _job_manifest(run, bundle, run.name, run.name)
-        await asyncio.to_thread(
+        # Cancelling the await does not stop the client thread, so the Job can
+        # still appear after a cancel. Mark it live before awaiting and shield the
+        # call; the finally lets the create settle, then deletes the Job (a 404
+        # there is ignored if the create never went through).
+        create_job = asyncio.ensure_future(asyncio.to_thread(
             _batch().create_namespaced_job, settings.TRAIN_NAMESPACE, manifest
-        )
+        ))
+        job_live = True
+        await asyncio.shield(create_job)
         logger.info(
             f"Job {job_id} - created Job {settings.TRAIN_NAMESPACE}/{run.name} "
             f"on slot {slot} (image {settings.TRAIN_IMAGE})"
@@ -1734,12 +1789,8 @@ async def execute_finetuning(
         result_sink: Dict = {}
         relay = asyncio.create_task(_relay_output(run, progress_callback, result_sink))
 
-        try:
-            succeeded, reason = await _await_job(run)
-        except asyncio.CancelledError:
-            # The router cancels this task when a job is deleted.
-            _delete_k8s_job(run.name, quiet=True)
-            raise
+        succeeded, reason = await _await_job(run)
+        job_live = False
 
         # Let the relay drain what is left of the stream before reading results.
         try:
@@ -1788,6 +1839,18 @@ async def execute_finetuning(
         for task in (watcher, relay):
             if task is not None and not task.done():
                 task.cancel()
+
+        if job_live:
+            if create_job is not None:
+                # Wait for an in-flight create to finish so the delete below
+                # cannot run before the Job exists. Its error, if any, was
+                # already raised from the shielded await.
+                await asyncio.wait({create_job})
+                if not create_job.cancelled():
+                    create_job.exception()
+            # Delete before dropping the tracking entry, so the Job is not left
+            # running where terminate_job() can no longer find it.
+            await asyncio.to_thread(_delete_k8s_job, run.name, True)
         _RUNS.pop(job_id, None)
 
         # Settle the log before anything else: the relay has stopped, so this
@@ -1797,7 +1860,13 @@ async def execute_finetuning(
 
         if created_objects:
             # The Secret holds the caller's Files API key; it must not outlive
-            # the run, whatever the outcome.
+            # the run, whatever the outcome. Let an in-flight create finish
+            # first, so the delete cannot run before the objects exist; a 404
+            # for one that was never created is ignored.
+            if create_objects is not None:
+                await asyncio.wait({create_objects})
+                if not create_objects.cancelled():
+                    create_objects.exception()
             await asyncio.to_thread(_delete_job_objects, run)
         gpu_pool.release(slot, job_id)
 

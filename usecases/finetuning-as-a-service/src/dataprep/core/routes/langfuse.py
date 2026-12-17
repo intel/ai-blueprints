@@ -53,7 +53,9 @@ from core.handlers.langfuse_handler import (
     LangfuseConfigError,
     LangfuseFetchError,
     LangfuseProjectError,
+    LangfuseUnavailableError,
     convert_trace,
+    is_redacted,
     project_registry,
     stream_jsonl,
 )
@@ -308,8 +310,11 @@ def _iter_converted(client: LangfuseClient, body: LangfuseImportRequest):
         order_by=body.order_by,
         max_traces=body.max_traces,
     ):
+        if body.format == FORMAT_OPENAI_CHAT and is_redacted(trace):
+            yield None, REDACTED
+            continue
         rec = _convert(trace, body)
-        if rec is None and body.format == FORMAT_OPENAI_CHAT and trace.get("id"):
+        if rec is None and body.format == FORMAT_OPENAI_CHAT and trace.get("id") and "observations" not in trace:
             try:
                 enriched = client.fetch_trace_with_observations(trace["id"])
                 rec = _convert(enriched, body)
@@ -319,6 +324,18 @@ def _iter_converted(client: LangfuseClient, body: LangfuseImportRequest):
             yield None, True
         else:
             yield rec, False
+
+
+# A skip reason of its own: LiteLLM redacted the messages, so the trace holds no
+# conversation. Truthy, so callers that only count skips still count it.
+REDACTED = "redacted"
+
+_REDACTED_HINT = (
+    "LiteLLM redacted the messages of {n} trace(s) (they read "
+    "'redacted-by-litellm'), so they hold no conversation to train on. The "
+    "platform's LiteLLM runs with message logging off by default; see "
+    "docs/deployment.md, 'Langfuse trace import: LiteLLM message logging'."
+)
 
 
 def _parse_iso(value: Optional[str]) -> Optional[datetime]:
@@ -475,6 +492,9 @@ def _iter_converted_by_ids(
         if not _trace_matches_filters(trace, body):
             continue
         emitted += 1
+        if body.format == FORMAT_OPENAI_CHAT and is_redacted(trace):
+            yield None, REDACTED
+            continue
         rec = _convert(trace, body)
         if rec is None:
             yield None, True
@@ -639,11 +659,17 @@ async def list_langfuse_annotations(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    scores_note = None
     try:
-        configs = client.fetch_score_configs()
-        observed = client.score_names(
-            source=normalised_source, environment=environment
-        )
+        try:
+            configs = client.fetch_score_configs()
+            observed = client.score_names(
+                source=normalised_source, environment=environment
+            )
+        except LangfuseUnavailableError as e:
+            # Langfuse v4 (events-only mode) serves no score list; the queue
+            # filter still works.
+            configs, observed, scores_note = [], {}, f"{e} Filter by annotation queue instead."
         queues = client.fetch_annotation_queues()
     except LangfuseFetchError as e:
         raise HTTPException(status_code=502, detail=str(e))
@@ -651,6 +677,8 @@ async def list_langfuse_annotations(
     return {
         "project_id": client.project_id,
         "scores": _merge_score_options(configs, observed),
+        "scores_available": scores_note is None,
+        "scores_note": scores_note,
         "queues": [
             {
                 "id": q.get("id"),
@@ -794,11 +822,13 @@ async def preview_langfuse(
     records: list = []
     scanned = 0
     skipped = 0
+    redacted = 0
     try:
         for rec, was_skipped in _iter_converted(client, body):
             scanned += 1
             if was_skipped:
                 skipped += 1
+                redacted += was_skipped == REDACTED
                 continue
             records.append(rec)
     except LangfuseFetchError as e:
@@ -810,6 +840,8 @@ async def preview_langfuse(
         "returned": len(records),
         "scanned": scanned,
         "skipped": skipped,
+        "redacted": redacted,
+        "warning": _REDACTED_HINT.format(n=redacted) if redacted else None,
         "cap": cap,
         # Stopping exactly on the cap means there were probably more traces to
         # find. Import would truncate identically, so say so while it can still
@@ -836,12 +868,14 @@ async def import_langfuse(
     # `max_traces` cap keeps memory bounded.
     scanned = 0
     skipped = 0
+    redacted = 0
     try:
         records: list = []
         for rec, was_skipped in _iter_converted(client, body):
             scanned += 1
             if was_skipped:
                 skipped += 1
+                redacted += was_skipped == REDACTED
                 continue
             records.append(rec)
         payload = b"".join(stream_jsonl(records))
@@ -858,6 +892,8 @@ async def import_langfuse(
             if scanned == 0 and (body.has_annotation_filter() or body.annotation_queue_id)
             else ""
         )
+        if redacted:
+            why += " " + _REDACTED_HINT.format(n=redacted)
         raise HTTPException(
             status_code=404,
             detail=(
@@ -934,6 +970,8 @@ async def import_langfuse(
         "n_records": n_records,
         "scanned": scanned,
         "skipped": skipped,
+        "redacted": redacted,
+        "warning": _REDACTED_HINT.format(n=redacted) if redacted else None,
         "cap": cap,
         # Reported the same way preview reports it, so a dataset that was cut
         # short says so on the response that created it rather than only looking

@@ -85,9 +85,9 @@ export function useJobStatus(
     enabled: !!jobId,
     staleTime: 30 * 1000, // 30 seconds for near real-time updates
     refetchInterval: (query) => {
-      // Stop polling when job is complete or failed
+      // Stop polling once the job is finished (done, failed or cancelled)
       const data = query.state.data;
-      if (data && [DataPrepStatus.SUCCESS, DataPrepStatus.FAILURE].includes(data.status as DataPrepStatus)) {
+      if (data && ['SUCCESS', 'FAILURE', 'REVOKED', DataPrepStatus.CANCELLED].includes(data.status)) {
         return false;
       }
       return 5000; // Poll every 5 seconds for active jobs

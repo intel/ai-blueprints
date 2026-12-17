@@ -118,6 +118,21 @@ QUEUE_STATUSES = ("PENDING", "COMPLETED")
 # the OTEL callback LiteLLM uses).
 _MODEL_KEYS = ("model", "providedModelName")
 
+# Langfuse v4 ("events_only" mode, the default from 4.x) no longer serves the
+# trace- and observation-list endpoints (/traces, /traces/{id}, /observations,
+# /v2/scores, /sessions). Everything here reads through its replacement: the
+# cursor-paged observations endpoint, where a trace is the observations sharing
+# a traceId. Field groups: core is always returned; basic adds name and
+# user/session ids, io the input and output, model the model name.
+_V2_OBSERVATIONS = "/api/public/v2/observations"
+_V2_LIST_FIELDS = "core,basic,model"
+_V2_FULL_FIELDS = "core,basic,io,model"
+
+# What LiteLLM writes in place of every prompt and reply when the platform runs
+# it with turn_off_message_logging (Toolkit Manager's default): such traces hold
+# no conversation to train on.
+LITELLM_REDACTED = "redacted-by-litellm"
+
 
 class LangfuseConfigError(RuntimeError):
     """Raised when Langfuse credentials/URL are missing."""
@@ -131,8 +146,36 @@ class LangfuseProjectError(RuntimeError):
     """Raised when a project is requested that we hold no credentials for."""
 
 
+class LangfuseUnavailableError(LangfuseFetchError):
+    """Raised when this Langfuse does not serve an endpoint (v4 events_only mode)."""
+
+
+def _raise_for(resp: requests.Response, what: str = "") -> None:
+    """Raise the right error for a failed Langfuse call; return on success."""
+    if resp.status_code < 400:
+        return
+    if resp.status_code == 404 and "events_only" in (resp.text or ""):
+        raise LangfuseUnavailableError(
+            f"{what or 'This query'} is not available on this Langfuse "
+            "(version 4, events-only mode)."
+        )
+    raise LangfuseFetchError(_upstream_error(resp))
+
+
+def _decode_io(value: Any) -> Any:
+    """Langfuse v4 returns input/output as JSON text; give back the object."""
+    if isinstance(value, str):
+        text = value.strip()
+        if text[:1] in ("{", "["):
+            try:
+                return json.loads(text)
+            except ValueError:
+                return value
+    return value
+
+
 class LangfuseClient:
-    """Thin sync client over Langfuse ``/api/public/traces``."""
+    """Thin sync client over the Langfuse public API (version 4: ``/api/public/v2/observations``)."""
 
     def __init__(
         self,
@@ -245,35 +288,42 @@ class LangfuseClient:
             )
 
     def _fetch_page(self, page: int, params: Dict[str, Any]) -> List[Dict[str, Any]]:
-        merged = {**params, "page": page, "limit": _PAGE_SIZE}
-        # Repeatable tag filter is passed via list of values.
-        resp = requests.get(
-            f"{self.url}/api/public/traces",
-            params=merged,
-            auth=(self.public_key, self.secret_key),
-            timeout=self.timeout,
-        )
-        if resp.status_code >= 400:
-            raise LangfuseFetchError(
-                _upstream_error(resp)
-            )
-        return resp.json().get("data", []) or []
+        """One page of traces (the import page's field list reads page 1)."""
+        if page != 1:
+            return []
+        return list(self.iter_traces(max_traces=int(params.get("limit") or _PAGE_SIZE)))
 
-    def _fetch_observation_page(
-        self, page: int, params: Dict[str, Any]
-    ) -> List[Dict[str, Any]]:
-        merged = {**params, "page": page, "limit": _PAGE_SIZE}
-        resp = requests.get(
-            f"{self.url}/api/public/observations",
-            params=merged,
-            auth=(self.public_key, self.secret_key),
-            timeout=self.timeout,
-        )
-        if resp.status_code >= 400:
-            raise LangfuseFetchError(
-                _upstream_error(resp)
+    def _iter_v2_observations(
+        self, params: Dict[str, Any], fields: str, cap: Optional[int] = None
+    ) -> Iterable[Dict[str, Any]]:
+        """Walk the cursor-paged observations endpoint, newest first."""
+        emitted = 0
+        cursor: Optional[str] = None
+        while cap is None or emitted < cap:
+            query = {**params, "limit": _PAGE_SIZE, "fields": fields}
+            if cursor:
+                query["cursor"] = cursor
+            resp = requests.get(
+                f"{self.url}{_V2_OBSERVATIONS}",
+                params=query,
+                auth=(self.public_key, self.secret_key),
+                timeout=self.timeout,
             )
-        return resp.json().get("data", []) or []
+            _raise_for(resp, "Reading observations")
+            body = resp.json() or {}
+            batch = body.get("data") or []
+            for item in batch:
+                if "input" in item:
+                    item["input"] = _decode_io(item["input"])
+                if "output" in item:
+                    item["output"] = _decode_io(item["output"])
+                yield item
+                emitted += 1
+                if cap is not None and emitted >= cap:
+                    return
+            cursor = (body.get("meta") or {}).get("cursor")
+            if not batch or not cursor:
+                return
 
     def _fetch_json(self, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         resp = requests.get(
@@ -282,10 +332,7 @@ class LangfuseClient:
             auth=(self.public_key, self.secret_key),
             timeout=self.timeout,
         )
-        if resp.status_code >= 400:
-            raise LangfuseFetchError(
-                _upstream_error(resp)
-            )
+        _raise_for(resp, f"GET {path}")
         return resp.json() or {}
 
     def _iter_paginated(
@@ -326,17 +373,40 @@ class LangfuseClient:
         return list(self._iter_paginated("/api/public/annotation-queues"))
 
     def fetch_trace_with_observations(self, trace_id: str) -> Dict[str, Any]:
-        """Fetch a single trace including nested observations."""
-        resp = requests.get(
-            f"{self.url}/api/public/traces/{trace_id}",
-            auth=(self.public_key, self.secret_key),
-            timeout=self.timeout,
+        """
+        One trace with its observations, in the shape the v3 trace endpoint had.
+
+        Langfuse v4 has no trace resource: the trace is rebuilt from the
+        observations that carry its id. Its name, user, session, input and output
+        are the root observation's, as the trace's own were in v3.
+        """
+        observations = sorted(
+            self._iter_v2_observations({"traceId": trace_id}, _V2_FULL_FIELDS),
+            key=lambda o: str(o.get("startTime") or ""),
         )
-        if resp.status_code >= 400:
-            raise LangfuseFetchError(
-                _upstream_error(resp)
-            )
-        return resp.json()
+        if not observations:
+            raise LangfuseFetchError(f"Trace {trace_id} not found in Langfuse.")
+        root = next((o for o in observations if o.get("isRootObservation")), observations[0])
+
+        def first(key: str) -> Any:
+            for o in [root] + observations:
+                if o.get(key) not in (None, ""):
+                    return o.get(key)
+            return None
+
+        return {
+            "id": trace_id,
+            "name": root.get("name"),
+            "timestamp": observations[0].get("startTime"),
+            "environment": first("environment"),
+            "userId": first("userId"),
+            "sessionId": first("sessionId"),
+            "projectId": root.get("projectId"),
+            "input": root.get("input"),
+            "output": root.get("output"),
+            "tags": [],  # v4 keeps no tags on observations
+            "observations": observations,
+        }
 
     def iter_traces(
         self,
@@ -351,38 +421,52 @@ class LangfuseClient:
         order_by: Optional[str] = None,
         max_traces: Optional[int] = None,
     ) -> Iterable[Dict[str, Any]]:
-        """Yield trace dicts across all pages, stopping at ``max_traces``."""
+        """
+        Yield traces (with observations) across the range, stopping at ``max_traces``.
+
+        Trace ids are collected from the observations in the range, newest first
+        (``order_by`` ending in ``.asc`` reverses them), then each trace is
+        rebuilt. ``name`` is the trace's (its root observation's) name. Tags are
+        not recorded on v4 observations, so a tag filter cannot be honoured.
+        """
+        if tags:
+            raise LangfuseUnavailableError(
+                "Filtering by tags is not available on this Langfuse (version 4)."
+            )
         params: Dict[str, Any] = {}
         if from_timestamp:
-            params["fromTimestamp"] = from_timestamp
+            params["fromStartTime"] = from_timestamp
         if to_timestamp:
-            params["toTimestamp"] = to_timestamp
-        if name:
-            params["name"] = name
+            params["toStartTime"] = to_timestamp
         if user_id:
             params["userId"] = user_id
         if session_id:
             params["sessionId"] = session_id
         if environment:
             params["environment"] = environment
-        if order_by:
-            params["orderBy"] = order_by
-        if tags:
-            params["tags"] = tags  # requests serialises list as repeated param
 
         cap = max_traces or settings.LANGFUSE_MAX_TRACES_PER_IMPORT
+        trace_ids: List[str] = []
+        seen: Set[str] = set()
+        for obs in self._iter_v2_observations(
+            params, _V2_LIST_FIELDS, cap=settings.LANGFUSE_MAX_OBSERVATIONS_PER_SCAN
+        ):
+            trace_id = obs.get("traceId")
+            if trace_id and trace_id not in seen:
+                seen.add(trace_id)
+                trace_ids.append(trace_id)
+        if (order_by or "").endswith(".asc"):
+            trace_ids.reverse()
+
         emitted = 0
-        page = 1
-        while emitted < cap:
-            batch = self._fetch_page(page, params)
-            if not batch:
+        for trace_id in trace_ids:
+            if emitted >= cap:
                 return
-            for t in batch:
-                yield t
-                emitted += 1
-                if emitted >= cap:
-                    return
-            page += 1
+            trace = self.fetch_trace_with_observations(trace_id)
+            if name and trace.get("name") != name:
+                continue
+            yield trace
+            emitted += 1
 
     def iter_generations(
         self,
@@ -396,7 +480,7 @@ class LangfuseClient:
         Yield GENERATION observations across pages, stopping at ``max_observations``.
 
         The model a trace ran against lives on its generations, not on the trace
-        itself, and ``/api/public/traces`` has no model filter — so anything
+        itself, and the trace has no model filter — so anything
         model-aware has to come through here.
 
         The type is filtered server-side *and* re-checked locally. A Langfuse
@@ -415,19 +499,13 @@ class LangfuseClient:
 
         cap = max_observations or settings.LANGFUSE_MAX_OBSERVATIONS_PER_SCAN
         emitted = 0
-        page = 1
-        while emitted < cap:
-            batch = self._fetch_observation_page(page, params)
-            if not batch:
+        for o in self._iter_v2_observations(params, _V2_LIST_FIELDS):
+            if o.get("type") != _GENERATION_TYPE:
+                continue
+            yield o
+            emitted += 1
+            if emitted >= cap:
                 return
-            for o in batch:
-                if o.get("type") != _GENERATION_TYPE:
-                    continue
-                yield o
-                emitted += 1
-                if emitted >= cap:
-                    return
-            page += 1
 
     def model_trace_ids(
         self,
@@ -1195,6 +1273,22 @@ def _latest_generation(trace: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if isinstance(o, dict) and o.get("type") == _GENERATION_TYPE and o.get("output"):
             latest = o
     return latest
+
+
+def is_redacted(trace: Dict[str, Any]) -> bool:
+    """True when LiteLLM replaced the trace's messages with its redaction marker."""
+    def has_marker(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.strip() == LITELLM_REDACTED
+        if isinstance(value, dict):
+            return any(has_marker(v) for v in value.values())
+        if isinstance(value, list):
+            return any(has_marker(v) for v in value)
+        return False
+
+    generation = _latest_generation(trace)
+    source = generation if generation is not None else trace
+    return has_marker(source.get("input")) or has_marker(source.get("output"))
 
 
 def stream_jsonl(records: Iterable[Dict[str, Any]]) -> Iterable[bytes]:

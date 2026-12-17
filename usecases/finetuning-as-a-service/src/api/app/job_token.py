@@ -18,9 +18,9 @@ from typing import Iterable
 
 import jwt
 
-JOB_TOKEN_PREFIX = "ftjob_"
-JOB_TOKEN_ISSUER = "finetuning-api"
-JOB_TOKEN_AUDIENCE = "dataprep-files"
+JOB_TOKEN_PREFIX = "ftjob_"  # nosec B105 - token prefix, not a secret
+JOB_TOKEN_ISSUER = "finetuning-api"  # nosec B105 - issuer name, not a secret
+JOB_TOKEN_AUDIENCE = "dataprep-files"  # nosec B105 - audience name, not a secret
 
 
 def mint_job_token(secret: str, user_id: str, job_id: str, file_ids: Iterable[str], ttl_seconds: int) -> str:

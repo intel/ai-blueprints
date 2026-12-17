@@ -174,6 +174,9 @@ export interface LangfuseAnnotationsResponse {
   sources: LangfuseScoreSource[];
   operators: string[];
   queue_statuses: string[];
+  /** False when this Langfuse serves no score list (version 4, events-only mode). */
+  scores_available?: boolean;
+  scores_note?: string | null;
 }
 
 export interface LangfuseAnnotationsQuery {
@@ -215,6 +218,10 @@ export interface LangfusePreviewResponse {
   returned: number;
   scanned?: number;
   skipped?: number;
+  /** Skipped because LiteLLM redacted their messages. */
+  redacted?: number;
+  /** Set when traces were redacted: why, and where the fix is documented. */
+  warning?: string | null;
   /** The max_traces in force, whether the request set it or the server did. */
   cap?: number;
   /** The scan stopped on the cap, so there are probably more traces to import. */
@@ -230,6 +237,8 @@ export interface LangfuseImportResponse {
   n_records: number;
   scanned?: number;
   skipped?: number;
+  redacted?: number;
+  warning?: string | null;
   cap?: number;
   /** The scan stopped on max_traces, so the dataset written is a truncation. */
   capped?: boolean;

@@ -249,7 +249,7 @@ def _trust_env_for(url: str) -> bool:
     try:
         if requests.utils.should_bypass_proxies(url, no_proxy=None):
             return False
-    except Exception:  # unparseable URL: leave the client's own handling in place
+    except Exception:  # nosec B110 - unparseable URL: leave the client's own handling in place
         pass
     return True
 
@@ -741,8 +741,8 @@ def upload_model(folder_path: str, model_name: str, bearer_token: str) -> str:
             try:
                 os.remove(zip_path)
                 logger.info(f"Cleaned up archive after upload: {zip_path}")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"Could not remove {zip_path}: {exc}")
 
 def cleanup_old_files(directory: str, max_age_hours: int = 24, protected: Optional[set] = None):
     """

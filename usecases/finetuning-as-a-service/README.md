@@ -35,14 +35,15 @@ is installed and upgraded on its own; nothing in it needs to change.
  │                                                                                     │
  │  Envoy Gateway ─┬─ https://litellm.<domain>/               → LiteLLM (models)       │
  │                 ├─ https://keycloak.<domain>/              → Keycloak, realm platform│
- │                 └─ https://<domain>/finetuning-as-a-service/* (gateway sign-in)     │
+ │                 └─ https://finetuning-as-a-service.<domain>/finetuning-as-a-service/*│
+ │                      (gateway sign-in)                                             │
  │                      ├── .../ui                            → Fine-Tuning UI         │
  │                      ├── .../api, .../v1/fine_tuning, .../v1/models                 │
  │                      │                                     → Fine-Tuning API ──┐    │
  │                      └── .../v1/files, .../dataprep        → Data Prep ◄───┐   │    │
  │                                                                            │   │    │
- │  Xeon nodes   Data Prep: backend, Celery worker, SeaweedFS (S3), Postgres, │   │    │
- │               Redis                                                        │   │    │
+ │  Xeon nodes   Data Prep: backend, Celery worker, Redis (Postgres and S3:   │   │    │
+ │               the platform's shared PostgreSQL and object store)          │   │    │
  │               Fine-Tuning Engine (no GPU) ◄── OAuth2 client credentials ───┼───┘    │
  │                 │  Deploy Model → KServe + vLLM in "finetuning-models"     │        │
  │  ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄│┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄│┄┄┄┄┄┄┄┄│
@@ -53,16 +54,17 @@ is installed and upgraded on its own; nothing in it needs to change.
 
 With a **separate GPU cluster** the engine creates the Jobs there with a
 kubeconfig, and the training pod comes back to the Files API through this
-cluster's ingress (`https://<domain>/finetuning-as-a-service/v1/files`).
+cluster's ingress (`https://<host>/finetuning-as-a-service/v1/files`).
 
 | Namespace | Release(s) |
 |---|---|
-| `dataprep` | `data-prep-backend`, `dataprep-minio` (SeaweedFS S3 store; the release keeps its MinIO name), `dataprep-postgres`, `dataprep-redis`, plus the Celery worker |
-| `finetuning-engine` | `finetuning-engine`, `finetuning-engine-postgresql` |
-| `finetuning-api` | `finetuning-service`, `finetuning-service-postgresql`, `finetuning-gateway-routes` (its routes and sign-in on the platform gateway) |
+| `dataprep` | `data-prep-backend`, `dataprep-redis`, plus the Celery worker. Its database (`finetuning-dataprep`) and bucket (`finetuning-dataprep`) are the platform's shared PostgreSQL and object store |
+| `finetuning-engine` | `finetuning-engine`; database `finetuning-engine` in the shared PostgreSQL |
+| `finetuning-build` | the image build Jobs only (rootless BuildKit). Pod Security `privileged`, because BuildKit's user namespace needs what `restricted` forbids; the application namespaces stay `restricted` |
+| `finetuning-api` | `finetuning-service`, `finetuning-gateway-routes` (its routes and sign-in on the platform gateway); database `finetuning-api` in the shared PostgreSQL |
 | `finetuning-ui` | `finetuning-ui` |
-| `finetuning-models` | KServe `LLMInferenceService`s: `finetuning-embedding` (encoder for semantic routing) and every model deployed from the UI; the model store PVC |
-| `keycloak` | shared. Installed by Toolkit Manager; this use case adds two clients and the group `finetuning-users` to its `platform` realm |
+| `finetuning-models` | KServe `LLMInferenceService`s for every model deployed from the UI; the model store PVC. The semantic router's embedding model is the platform's `bge-base-en` in `llm-inference`, deployed with Toolkit Manager's `model-manager` when it is not already served |
+| `keycloak` | shared. Installed by Toolkit Manager; this use case adds two clients (with Toolkit Manager's Keycloak helper, which keeps their secrets in `keycloak/platform-<client>-client`) and the group `finetuning-users` to its `platform` realm |
 | `ftaas` | training Jobs and their shared work volume; on a separate GPU cluster, there instead |
 
 Every namespace above except `keycloak` joins the platform's Istio ambient mesh
@@ -84,11 +86,14 @@ model server or identity provider of its own.
 ## Prerequisites
 
 - **Toolkit Manager** from its `main` branch, with the `inference` layer
-  (Intel® Inference Toolkit) installed and healthy, with LiteLLM turned on: `auth_type: "litellm_vkey"` in
-  `env/<name>/config.inference.yaml` (Keycloak is always deployed). That gives
-  Keycloak in namespace `keycloak`, LiteLLM and Langfuse in `litellm` and
-  `langfuse`, Envoy Gateway `envoy-gateway-system/eg-gateway` serving the base
-  domain over TLS, and a default `local-path` storage class.
+  (Intel® Inference Toolkit) installed and healthy, and the **platform settings
+  this blueprint needs** (LiteLLM on, its namespaces admitted to LiteLLM, three
+  databases in the shared PostgreSQL, an S3 user and bucket in the shared object
+  store): see [docs/deployment.md](docs/deployment.md#platform-settings-this-blueprint-needs).
+  The blueprint uses the platform as it is and installs no platform component.
+  That gives Keycloak in namespace `keycloak`, LiteLLM and Langfuse in `litellm`
+  and `langfuse`, Envoy Gateway `envoy-gateway-system/eg-gateway` serving the
+  base domain over TLS, and a default `local-path` storage class.
   - The shared `platform` realm people sign in with came with
     [intel/enterprise-ai-solutions#61](https://github.com/intel/enterprise-ai-solutions/pull/61)
     and [intel/enterprise-inference#39](https://github.com/intel/enterprise-inference/pull/39),
@@ -96,14 +101,14 @@ model server or identity provider of its own.
     Those releases do not have the realm, so install from `main` until the
     next release.
   - The `agent-toolkit` layer (Intel® Agent Toolkit) is not needed.
-  - LiteLLM must admit this use case's in-cluster callers: add `finetuning-api`
-    and `dataprep` to `litellm_allowed_namespaces` in
-    `env/<name>/config.inference.yaml` (keeping `envoy-gateway-system` and
-    `litellm`) and re-run `./toolkit_manager.sh install litellm --env <name>`.
-    The deploy stops and says so if they are missing.
-  - The gateway must use the default **subdomain** routing mode. Path mode
-    (`routing_mode: path`) is not supported yet; the deploy stops if it finds
-    it.
+  - The deploy checks each platform setting and stops with a message naming
+    the one that is missing.
+  - Either routing mode. In the default **subdomain** mode the use case gets
+    its own host, `finetuning-as-a-service.<base domain>`; in path mode
+    (`routing_mode: path`) it is under the apex host. Path mode is not tested yet.
+  - The Toolkit Manager checkout that installed the platform
+    (`toolkit_manager_dir`, default `~/toolkit-manager`). The deploy reuses its
+    `model-manager` and its Keycloak and gateway roles.
   - Tested on Kubernetes (Kubespray); not on OpenShift.
 - **GPUs for training**, one of:
   - **GPU nodes in this cluster:** nodes with the NVIDIA GPU Operator
@@ -156,9 +161,11 @@ Or from the repository root: `./deploy-usecase.sh finetuning-as-a-service`.
 
 ### Access the UI
 
-Open `https://<cluster host>/finetuning-as-a-service/ui`, where the cluster host is
-the platform's base domain (`base_domain_name`, e.g. `api.example.com`). Signing in
-redirects to Keycloak on its own host, `https://keycloak.<cluster host>`.
+Open `https://<host>/finetuning-as-a-service/ui`. `<host>` is
+`finetuning-as-a-service.<base domain>` in the default subdomain routing mode
+(e.g. `finetuning-as-a-service.api.example.com`), or the base domain itself in
+path mode. The portal also has a tile on the platform's Headlamp home page.
+Signing in redirects to Keycloak, `https://keycloak.<base domain>`.
 
 1. **Name resolution.** Unless the base domain is in DNS, point both hosts at the
    platform gateway in the hosts file of the machine you browse from
@@ -191,7 +198,7 @@ redirects to Keycloak on its own host, `https://keycloak.<cluster host>`.
    ```
 
 Users, groups, password changes and AD/LDAP federation are managed in the
-Keycloak admin console, `https://keycloak.<cluster host>/admin/`, realm
+Keycloak admin console, `https://keycloak.<base domain>/admin/`, realm
 `platform`. Its admin login is in the platform's Secret:
 
 ```bash
@@ -207,34 +214,40 @@ The template documents every key. In short:
 | Group | Keys | Default when blank |
 |---|---|---|
 | Discovery overrides | `cluster_url`, `finetune_registry`, `langfuse_org_keys` | read from the cluster; in-cluster registry; none |
-| Engine connection | `nvidia_finetune_backend_url`, `nvidia_keycloak_token_url`, `nvidia_keycloak_client_id`, `nvidia_keycloak_client_secret`, `nvidia_keycloak_verify_ssl` | the bundled engine and the shared Keycloak; secret generated |
+| Engine connection | `nvidia_finetune_backend_url`, `nvidia_keycloak_token_url`, `nvidia_keycloak_client_id`, `nvidia_keycloak_client_secret`, `nvidia_keycloak_verify_ssl` | the bundled engine and the shared Keycloak; secret kept by Toolkit Manager's Keycloak helper |
 | Training | `finetune_engine_enabled`, `finetune_train_mode`, `finetune_train_namespace`, `finetune_train_pvc_storage_class`, `finetune_train_*_proxy` (`files_job_token_secret` is generated) | `auto`: the GPU nodes of this cluster; namespace `ftaas`; `ceph-filesystem`; the shell's proxy |
 | Separate GPU cluster | `finetune_train_kubeconfig`, `finetune_files_api_ip`, `finetune_files_api_tls_verify` | not used; **must be set** to train on another cluster |
-| Sign-in | `keycloak_realm`, `finetune_users_group`, `finetune_allowed_groups`, `oidc_client_id`, `oidc_client_secret`, `keycloak_public_url` | realm `platform`; groups `platform-admins` and `finetuning-users`; secret generated |
+| Sign-in | `keycloak_realm`, `finetune_users_group`, `finetune_allowed_groups`, `oidc_client_id`, `keycloak_public_url` | realm `platform`; groups `platform-admins` and `finetuning-users`; secret kept by Toolkit Manager's Keycloak helper |
 
 Sizing, images, ports, namespaces, the URL prefix (`finetune_url_prefix`,
 default `/finetuning-as-a-service`) and the serving profile (`finetune_serving_*`,
 `finetune_model_store_*`) are in `vars/finetune-plugin-vars.yml` and normally
 need no change.
 
-**What is read from the platform, at deploy time:** the cluster host (the
-`https-apex` listener of Gateway `envoy-gateway-system/eg-gateway`), the LiteLLM
+**What is read from the platform, at deploy time:** the base domain (the
+`https-apex` listener of Gateway `envoy-gateway-system/eg-gateway`), the routing
+mode and TLS mode (the Toolkit Manager environment's `global_config.yaml`), the LiteLLM
 master key (Secret `litellm/litellm-master-key`, or the `LITELLM_MASTER_KEY`
 environment variable), the Langfuse project keys (Secret
 `litellm/langfuse-api-keys`), the Keycloak issuer (the `keycloak/keycloak`
 Keycloak resource), the Hugging Face token (Secret
-`finetuning-models/hugging-face-token`, or `HF_TOKEN`), and the proxy
+`llm-inference/hf-token`, kept by model-manager, or `HF_TOKEN`), the database
+Secrets (`<name>-db-secret` in each namespace), the object store's endpoint
+(Secret `monitoring/object-store-credentials`), and the proxy
 (`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` in your shell; the cluster's own
 names are added to `NO_PROXY` for the pods). TLS is terminated by the platform
 gateway, so no certificate is copied.
 
-**Secrets** left blank are generated on the first install and stored in the
-Secret `finetuning-api/finetuning-as-a-service-secrets`; every later run reuses
-them, so re-running never rotates a database password.
+**Secrets** of its own (the job-token key and the UI session key) are generated
+on the first install and stored in the Secret
+`finetuning-api/finetuning-as-a-service-secrets`; every later run reuses them.
+The database passwords and the Keycloak client secrets are the platform's
+(Toolkit Manager keeps them), and the S3 secret key is the one you set in
+`finetune-config.cfg`.
 
 ## API Reference
 
-All under `https://<cluster host>/finetuning-as-a-service`, with a browser session from
+All under `https://<host>/finetuning-as-a-service`, with a browser session from
 the gateway's sign-in:
 
 | Path | Service | Docs |

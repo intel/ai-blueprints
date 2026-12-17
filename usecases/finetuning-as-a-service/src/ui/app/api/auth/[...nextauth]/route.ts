@@ -80,7 +80,7 @@ const legacyCredentialsProvider = CredentialsProvider({
   },
 });
 
-export const authOptions: AuthOptions = {
+const authOptions: AuthOptions = {
   providers: PROXY_AUTH_ENABLED ? [oidcProxyProvider] : [legacyCredentialsProvider],
   session: {
     strategy: 'jwt',

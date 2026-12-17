@@ -39,8 +39,9 @@ finetune_api_namespace: finetuning-api
 finetune_engine_namespace: finetuning-engine
 dataprep_namespace: dataprep
 finetune_ui_namespace: finetuning-ui
+# Image builds only (rootless BuildKit Jobs); see playbooks/build-images.yml.
+finetune_build_namespace: finetuning-build
 
-finetune_tls_enabled: true
 finetune_persistence_storage_class: local-path
 
 # =============================================================================
@@ -60,13 +61,16 @@ finetune_api_memory_request: 512Mi
 finetune_api_cpu_limit: 2
 finetune_api_memory_limit: 2Gi
 
-# API PostgreSQL Configuration
-finetune_api_postgres_enabled: true
-finetune_api_postgres_port: "5432"
-finetune_api_postgres_database: finetuning
-finetune_api_postgres_username: finetuning
-finetune_api_postgres_storage_size: 10Gi
-finetune_api_postgres_version: "15"
+# Databases in the platform's shared PostgreSQL (Toolkit Manager's CloudNativePG
+# cluster). The operator lists them in postgresql_databases at platform install
+# time, which gives each one a Secret <name>-db-secret in its namespace; see
+# docs/deployment.md, "Platform settings this blueprint needs".
+finetune_shared_databases:
+  - {key: dataprep, name: finetuning-dataprep, namespace: "{{ dataprep_namespace }}"}
+  - {key: api, name: finetuning-api, namespace: "{{ finetune_api_namespace }}"}
+  - {key: engine, name: finetuning-engine, namespace: "{{ finetune_engine_namespace }}"}
+# psql client for the API's schema (init-db.sql), run once in its namespace.
+finetune_psql_image: "docker.io/library/postgres:17.12-alpine"
 
 # =============================================================================
 # Fine-Tuning Engine Configuration
@@ -91,15 +95,8 @@ finetune_engine_memory_request: 512Mi
 finetune_engine_cpu_limit: "2"
 finetune_engine_memory_limit: 2Gi
 
-# Engine PostgreSQL. The engine creates its own schema on startup, so unlike the
-# API there is no init-db.sql step.
-finetune_engine_postgres_port: "5432"
-finetune_engine_postgres_database: finetune_engine
-finetune_engine_postgres_username: finetuning
-finetune_engine_postgres_storage_size: 10Gi
-# Release name, which is also the Service name the engine connects to. It
-# contains the Postgres chart's own name, so helm does not prefix it again.
-finetune_engine_postgres_release: finetuning-engine-postgresql
+# The engine's database is finetune_shared_databases' "engine" entry; the engine
+# creates its own schema on startup, so unlike the API there is no init-db.sql step.
 
 # Admission. The effective concurrency is the smaller of this and the GPU quota
 # on the training namespace, so raising it alone changes nothing.
@@ -129,7 +126,7 @@ finetune_engine_train_namespace: ftaas
 # Nodes training Jobs may run on. The NVIDIA GPU Operator sets this label; it
 # is also how local training finds out this cluster has GPUs.
 finetune_engine_train_node_selector: "nvidia.com/gpu.present=true"
-finetune_engine_train_kubeconfig_secret: finetune-train-kubeconfig
+finetune_engine_train_kubeconfig_secret: finetune-train-kubeconfig  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 finetune_engine_train_kubeconfig_mount: /etc/finetune/kubeconfig
 # Trainer image, pinned by digest. `unsloth/unsloth:latest` moves, and a library
 # bump inside it is an API break for the trainer — trl 0.24 dropped SFTTrainer
@@ -167,34 +164,31 @@ dataprep_cpu_limit: 2
 dataprep_memory_limit: 4Gi
 
 # Data Prep PostgreSQL Configuration
-dataprep_postgres_enabled: true
-dataprep_postgres_port: "5432"
-dataprep_postgres_database: dataprep
-dataprep_postgres_username: dataprep
-dataprep_postgres_storage_size: 10Gi
-dataprep_postgres_version: "15"
+# Data Prep's database is finetune_shared_databases' "dataprep" entry.
 
 # Data Prep Redis Configuration
 dataprep_redis_enabled: true
 dataprep_redis_port: "6379"
 dataprep_redis_storage_size: 2Gi
 
-# Data Prep MinIO Configuration
-dataprep_minio_bucket: dataprep
+# Data Prep's bucket in the platform's shared object store (see below).
+dataprep_minio_bucket: finetuning-dataprep
 
 # Namespace fine-tuned models (and the router's encoder) are served in, so the
 # MinIO read credentials their adapter fetch needs are provisioned here too. Its
 # own namespace, because it joins the mesh (see finetune_namespace_labels) so
 # LiteLLM and the object store accept its pods.
 finetune_inference_namespace: finetuning-models
-finetune_inference_minio_secret: minio-internal-creds
+finetune_inference_minio_secret: minio-internal-creds  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 
 # Serving: "Deploy Model" serves a job's LoRA adapter on its base model with
 # the platform's KServe (one LLMInferenceService per model), built from the
 # serving profile below, published to the inference namespace as a ConfigMap.
 # The defaults follow the platform's own vLLM models (Model Manager).
 finetune_serving_profile_configmap: finetuning-serving
-finetune_serving_image: docker.io/vllm/vllm-openai-cpu:v0.24.0
+# The inference toolkit catalog's default vLLM CPU runtime (models.yaml
+# runtimes.vllm default_version); 0.24.0 is dropped from it in 1.2.0.
+finetune_serving_image: docker.io/vllm/vllm-openai-cpu:v0.28.0
 finetune_serving_args:
   - --dtype
   - bfloat16
@@ -226,20 +220,23 @@ finetune_model_store_claim: finetuning-model-store
 finetune_model_store_size: 200Gi
 # Blank: the cluster's default class.
 finetune_model_store_class: ""
+# Blank: ReadWriteMany, or ReadWriteOnce on local-path (see deploy-serving.yml).
+finetune_model_store_access_mode: ""
 
 # This use case's routes on the platform gateway, sign-in included.
 finetune_routes_chart_path: "{{ finetune_plugin_path }}/helm-charts/gateway-routes"
 
 # Embedding model for the semantic router. LiteLLM's auto-router cannot be
 # created without one (auto_router_embedding_model is required), and it encodes
-# every routed request, so it stays resident. bge-base is small -- the cost is
-# the reservation below, not the model.
+# every routed request, so it stays resident. It is a model from the inference
+# toolkit's catalog, deployed by Toolkit Manager's model-manager (in its
+# namespace, registered with LiteLLM by it) unless the platform already serves it.
 finetune_embedding_enabled: true
-finetune_embedding_name: finetuning-embedding
-finetune_embedding_model: "BAAI/bge-base-en-v1.5"
-finetune_embedding_cpu: "4"
-finetune_embedding_memory: "8Gi"
-finetune_embedding_timeout: 900
+finetune_embedding_model: bge-base-en
+finetune_embedding_namespace: llm-inference
+finetune_embedding_timeout: 1500
+# Marks what this use case asked model-manager for, so uninstall removes only that.
+finetune_owner_label: app.kubernetes.io/part-of=finetuning-as-a-service
 # 0 disables the count cap, which is the default: a count cannot tell a 1B model
 # from a 70B, so it refuses cheap deployments that would fit while permitting
 # expensive ones that will not. Admission is decided per request by the CPU and
@@ -279,17 +276,18 @@ finetune_ui_cpu_limit: 1
 finetune_ui_memory_limit: 2Gi
 
 # =============================================================================
-# Shared MinIO Configuration
+# The platform's shared object store (S3)
 # =============================================================================
-finetune_minio_enabled: "true"
-finetune_minio_service_name: minio
-finetune_minio_port: "9000"
-finetune_minio_console_port: 9001
-finetune_minio_storage_size: 50Gi
-finetune_minio_access_key: admin
-# finetune_minio_secret_key is resolved at deploy time (tasks/resolve-secrets.yml).
-finetune_minio_region: us-west-2
-finetune_minio_secure: "false"
+# Toolkit Manager's object_store_consumers entry for this use case: S3 user
+# finetune_object_store_access_key, bucket dataprep_minio_bucket, and a secret key
+# the operator chooses and also sets as finetune_object_store_secret_key in
+# finetune-config.cfg (docs/deployment.md, "Platform settings this blueprint
+# needs"). The endpoint is read from the platform's credentials Secret.
+finetune_object_store_namespace: monitoring
+finetune_object_store_credentials_secret: object-store-credentials  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
+finetune_object_store_access_key: finetuning
+# SeaweedFS accepts any region; the S3 clients still send one.
+finetune_minio_region: us-east-1
 
 # =============================================================================
 # Source code paths
@@ -320,7 +318,6 @@ keycloak_namespace: keycloak
 keycloak_cr_name: keycloak
 keycloak_statefulset: keycloak
 keycloak_service: keycloak-service
-keycloak_admin_secret: keycloak-admin-secret
 keycloak_relative_path: ""
 
 ###########################################################################
@@ -331,15 +328,20 @@ keycloak_relative_path: ""
 # Gateway, which terminates TLS for <base domain> and *.<base domain>.
 ###########################################################################
 toolkit_gateway_namespace: litellm
-litellm_master_key_secret: litellm-master-key
+litellm_master_key_secret: litellm-master-key  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 litellm_deployment: litellm
-langfuse_keys_secret: langfuse-api-keys
+langfuse_keys_secret: langfuse-api-keys  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 genai_gateway_url: http://litellm.litellm.svc.cluster.local:4000
 langfuse_url: http://langfuse-web.langfuse.svc.cluster.local:3000
-toolkit_hf_token_secret: hugging-face-token
+# The Hugging Face token, as model-manager keeps it (Secret hf-token, key token,
+# in its namespace); copied into the inference namespace for base model downloads.
+toolkit_hf_token_secret: hf-token  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
+toolkit_hf_token_namespace: llm-inference
 platform_gateway_name: eg-gateway
 platform_gateway_namespace: envoy-gateway-system
 platform_gateway_listener: https-apex
+# Subdomain mode: this use case's host is <finetune_subdomain>.<base domain>.
+finetune_subdomain: finetuning-as-a-service
 
 # Istio ambient with mesh-wide STRICT mTLS: a pod outside the mesh is refused
 # by Keycloak and every other platform service, so each namespace this use
@@ -349,8 +351,8 @@ finetune_namespace_labels:
 
 # Secret holding the gateway master key, read by the Fine-Tuning API (model
 # registration, semantic routing).
-finetune_gateway_master_key_secret: genai-gateway-master-key
+finetune_gateway_master_key_secret: genai-gateway-master-key  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 
 # Where generated passwords are kept between runs. See tasks/resolve-secrets.yml.
-finetune_state_secret: finetuning-as-a-service-secrets
+finetune_state_secret: finetuning-as-a-service-secrets  # checkov:skip=CKV_SECRET_6: Kubernetes Secret name, not a secret value
 finetune_state_namespace: "{{ finetune_api_namespace }}"

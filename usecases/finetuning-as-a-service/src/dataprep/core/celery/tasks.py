@@ -89,7 +89,7 @@ def process_file_with_docling(
             }
 
         # Save downloaded file to temp directory with ORIGINAL filename
-        input_file_path = Path(temp_dir) / original_filename
+        input_file_path = Path(temp_dir) / Path(original_filename).name
         with open(input_file_path, 'wb') as f:
             f.write(file_stream.read())
         file_stream.close()
@@ -132,8 +132,8 @@ def process_file_with_docling(
 
         # Generate markdown file ID
         filename_without_ext = Path(original_filename).stem
-        markdown_file_id = f"{filename_without_ext}_markdown"
-        markdown_object_name = f"{user_id}/processed/{markdown_file_id}.md"
+        markdown_file_id = f"{file_id}_markdown"  # unique per source file
+        markdown_object_name = f"{user_id}/{markdown_file_id}"
 
         # Upload markdown to MinIO or S3
         logger.info(f"Uploading markdown to MinIO or S3 as {markdown_object_name}...")
@@ -159,7 +159,7 @@ def process_file_with_docling(
                 "object": "file",
                 "bytes": len(markdown_bytes),
                 "created_at": int(datetime.now().timestamp()),
-                "filename": f"{markdown_file_id}.md",
+                "filename": f"{filename_without_ext}_markdown.md",
                 "purpose": "intermediate_processing",
                 "status": "processed",
                 "status_details": None,
@@ -262,7 +262,7 @@ def generate_qa_pairs_from_markdown(
         storage = StorageHandler()
 
         # Download markdown file from MinIO
-        markdown_object_name = f"{user_id}/processed/{markdown_file_id}.md"
+        markdown_object_name = f"{user_id}/{markdown_file_id}"
         markdown_stream = storage.get_file_stream(markdown_object_name)
         if not markdown_stream:
             return {
@@ -362,7 +362,7 @@ def generate_qa_pairs_from_markdown(
             # Generate QA file ID
             filename_without_ext = Path(file_id).stem if '.' in file_id else file_id
             qa_file_id = f"{filename_without_ext}_qa"
-            qa_object_name = f"{user_id}/processed/{qa_file_id}.jsonl"
+            qa_object_name = f"{user_id}/{qa_file_id}"
 
             # Upload JSONL to MinIO
             logger.info(f"Uploading QA JSONL to MinIO as {qa_object_name}...")
@@ -589,7 +589,7 @@ def aggregate_qa_results(
                 source_files.append(file_id)
 
                 # Download the QA JSONL file from MinIO
-                qa_object_name = f"{user_id}/processed/{qa_file_id}.jsonl"
+                qa_object_name = f"{user_id}/{qa_file_id}"
 
                 try:
                     qa_stream = storage.get_file_stream(qa_object_name)

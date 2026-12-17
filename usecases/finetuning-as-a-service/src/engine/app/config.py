@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import logging
 import os
+import tempfile
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger("uvicorn")
@@ -58,8 +59,8 @@ class Settings(BaseSettings):
     FILES_API_RESOLVE: str = ""
 
     # Storage Paths (API-pod local; the trainer has its own, on the PVC)
-    TEMP_DATA_DIR: str = "/tmp/finetune_data"
-    MODEL_OUTPUT_DIR: str = "/tmp/finetune_models"
+    TEMP_DATA_DIR: str = os.path.join(tempfile.gettempdir(), "finetune_data")
+    MODEL_OUTPUT_DIR: str = os.path.join(tempfile.gettempdir(), "finetune_models")
 
     # ------------------------------------------------------------------
     # Training log store

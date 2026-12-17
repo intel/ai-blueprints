@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Copyright (C) 2025-2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
+# deploy-modes: kubernetes
 #
 # deploy.sh — FineTuning-as-a-Service, on top of a platform installed by
 # Toolkit Manager (Intel® Inference Toolkit: Keycloak, LiteLLM and Langfuse).
@@ -42,7 +43,14 @@ DRY_RUN=false
 UNINSTALL=false
 EXTRA_ARGS=()
 
+OWNER_LABEL="app.kubernetes.io/part-of=finetuning-as-a-service"  # = finetune_owner_label
+
 die() { echo "ERROR: $*" >&2; exit 1; }
+# One top-level "key: value" from the config file (blank when absent).
+config_value() {
+  [[ -f "${CONFIG_FILE}" ]] || return 0
+  sed -n -E "s/^$1:[[:space:]]*\"?([^\"#]*)\"?.*/\1/p" "${CONFIG_FILE}" | head -n1 | sed -E 's/[[:space:]]+$//'
+}
 log() { echo "==> $*"; }
 usage() { sed -n '5,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
@@ -72,47 +80,20 @@ for cmd in kubectl helm python3; do
 done
 kubectl version >/dev/null 2>&1 || die "kubectl cannot reach the cluster (check KUBECONFIG)"
 
-# ── Uninstall ─────────────────────────────────────────────────────────────────
-# Releases only. PersistentVolumeClaims, namespaces, the state Secret and the
-# clients in the shared Keycloak are left alone, so a later install picks the data
-# and the passwords back up. Delete those by hand to start from scratch.
-if [[ "${UNINSTALL}" == "true" ]]; then
-  releases=(
-    "finetuning-api:finetuning-gateway-routes"
-    "finetuning-ui:finetuning-ui"
-    "finetuning-api:finetuning-service"
-    "finetuning-api:finetuning-service-postgresql"
-    "finetuning-engine:finetuning-engine"
-    "finetuning-engine:finetuning-engine-postgresql"
-    "dataprep:data-prep-backend"
-    "dataprep:dataprep-redis"
-    "dataprep:dataprep-postgres"
-    "dataprep:dataprep-minio"
-  )
-  log "Removing FineTuning-as-a-Service releases (data is kept)"
-  for entry in "${releases[@]}"; do
-    ns="${entry%%:*}"; rel="${entry#*:}"
-    if helm status "${rel}" -n "${ns}" >/dev/null 2>&1; then
-      helm uninstall "${rel}" -n "${ns}" --wait || echo "WARNING: could not remove ${ns}/${rel}"
-    fi
-  done
-  kubectl -n dataprep delete deployment dataprep-celery-worker --ignore-not-found
-  # The semantic router's encoder (models deployed from the UI are kept).
-  kubectl -n finetuning-models delete llminferenceservice finetuning-embedding --ignore-not-found
-  # Cluster-scoped rights of the engine for local training (GPU nodes in this cluster).
-  kubectl delete clusterrolebinding,clusterrole finetuning-engine-nodes --ignore-not-found
-  cat <<'EOF'
-
-Releases removed. Kept: the PVCs and namespaces (dataprep, finetuning-api,
-finetuning-engine, finetuning-ui), the state Secret
-finetuning-api/finetuning-as-a-service-secrets, models deployed from the UI,
-and the clients and group in the shared Keycloak's platform realm.
-EOF
-  exit 0
-fi
-
-[[ -f "${CONFIG_FILE}" ]] \
-  || die "${CONFIG_FILE} not found — copy finetune-config.cfg.example to finetune-config.cfg and fill it in"
+# ── Toolkit Manager checkout ──────────────────────────────────────────────────
+# The checkout that installed the platform: its model-manager deploys the models
+# this use case needs, and its roles (Keycloak clients, gateway publishing) are
+# reused rather than copied. Same lookup as playbooks/tasks/toolkit-manager.yml.
+TKM_DIR="$(config_value toolkit_manager_dir)"
+TKM_DIR="${TKM_DIR:-${TOOLKIT_MANAGER_DIR:-${HOME}/toolkit-manager}}"
+TKM_DIR="${TKM_DIR/#\~/${HOME}}"
+[[ -x "${TKM_DIR}/model-manager" && -d "${TKM_DIR}/roles/gateway" ]] \
+  || die "${TKM_DIR} is not a Toolkit Manager checkout — set toolkit_manager_dir in ${CONFIG_FILE} (or TOOLKIT_MANAGER_DIR)"
+TKM_ENV_NAME="$(config_value toolkit_manager_env)"
+TKM_ENV_NAME="${TKM_ENV_NAME:-${TKM_ENV:-}}"
+export TOOLKIT_MANAGER_DIR="${TKM_DIR}"
+export ANSIBLE_ROLES_PATH="${TKM_DIR}/roles"
+[[ -z "${TKM_ENV_NAME}" ]] || export TKM_ENV="${TKM_ENV_NAME}"
 
 # ── Ansible ───────────────────────────────────────────────────────────────────
 if [[ -n "${ANSIBLE_PLAYBOOK:-}" ]]; then
@@ -131,6 +112,59 @@ else
 fi
 "${PYTHON_BIN}" -c 'import kubernetes' 2>/dev/null \
   || die "${PYTHON_BIN} has no kubernetes package (pip install kubernetes)"
+
+# ── Uninstall ─────────────────────────────────────────────────────────────────
+# Releases only. PersistentVolumeClaims, namespaces, the state Secret and the
+# clients in the shared Keycloak are left alone, so a later install picks the data
+# and the passwords back up. Delete those by hand to start from scratch.
+if [[ "${UNINSTALL}" == "true" ]]; then
+  releases=(
+    "finetuning-api:finetuning-gateway-routes"
+    "finetuning-ui:finetuning-ui"
+    "finetuning-api:finetuning-service"
+    "finetuning-engine:finetuning-engine"
+    "dataprep:data-prep-backend"
+    "dataprep:dataprep-redis"
+  )
+  log "Removing FineTuning-as-a-Service releases (data is kept)"
+  for entry in "${releases[@]}"; do
+    ns="${entry%%:*}"; rel="${entry#*:}"
+    if helm status "${rel}" -n "${ns}" >/dev/null 2>&1; then
+      helm uninstall "${rel}" -n "${ns}" --wait || echo "WARNING: could not remove ${ns}/${rel}"
+    fi
+  done
+  kubectl -n dataprep delete deployment dataprep-celery-worker --ignore-not-found
+  # The semantic router's embedding model, only when model-manager deployed it
+  # for this use case (models deployed from the UI are kept). model-manager
+  # undeploys it, so its LiteLLM entry goes too.
+  owned=$(kubectl get llminferenceservice -A -l "${OWNER_LABEL}" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+  for name in ${owned}; do
+    log "Undeploying ${name} (deployed by model-manager for this use case)"
+    "${TKM_DIR}/model-manager" undeploy "${name}" \
+      || echo "WARNING: could not undeploy ${name}; run: ${TKM_DIR}/model-manager undeploy ${name}"
+  done
+  # Its host on the platform gateway (ListenerSet or path grant, portal tile).
+  log "Unpublishing from the platform gateway"
+  "${PLAYBOOK_BIN}" -i localhost, -c local -e "ansible_python_interpreter=${PYTHON_BIN}" \
+    -e "finetune_config_file=${CONFIG_FILE}" "${SCRIPT_DIR}/playbooks/unpublish.yml" < /dev/null \
+    || echo "WARNING: could not unpublish; run ./deploy.sh --uninstall again"
+  # The image build namespace holds only finished build Jobs.
+  kubectl delete namespace finetuning-build --ignore-not-found --wait=false
+  # Cluster-scoped rights of the engine for local training (GPU nodes in this cluster).
+  kubectl delete clusterrolebinding,clusterrole finetuning-engine-nodes --ignore-not-found
+  cat <<'EOF'
+
+Releases removed. Kept: the PVCs and namespaces (dataprep, finetuning-api,
+finetuning-engine, finetuning-ui), the state Secret
+finetuning-api/finetuning-as-a-service-secrets, models deployed from the UI,
+and the clients and group in the shared Keycloak's platform realm.
+EOF
+  exit 0
+fi
+
+[[ -f "${CONFIG_FILE}" ]] \
+  || die "${CONFIG_FILE} not found — copy finetune-config.cfg.example to finetune-config.cfg and fill it in"
 
 # The trailing comma makes "localhost," an inline inventory, not a file name.
 # shellcheck disable=SC2054

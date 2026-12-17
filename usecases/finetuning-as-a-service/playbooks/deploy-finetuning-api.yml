@@ -20,23 +20,69 @@
     - { var: 'nvidia_keycloak_token_url', name: 'Nvidia Keycloak Token URL' }
     - { var: 'nvidia_keycloak_client_id', name: 'Nvidia Keycloak Client ID' }
     - { var: 'nvidia_keycloak_client_secret', name: 'Nvidia Keycloak Client Secret' }
-    - { var: 'dataprep_service_url', name: 'DataPrep Service URL' }
   run_once: true
 
-###########################################################################
-# Deploy Infrastructure
-###########################################################################
-- name: Deploy API PostgreSQL
+# The database is the platform's (Toolkit Manager's shared PostgreSQL), read in
+# tasks/shared-postgres.yml.
+
+# Before the API starts, so its background reconciler never meets an empty
+# database. The schema (app/sql/init-db.sql) is idempotent and applied on every run, by a
+# short-lived psql client in the API's namespace: the shared PostgreSQL is the
+# platform's, so nothing is run in its pods. The password and the SQL go in on
+# stdin, so neither appears in the pod spec.
+- name: Initialize Fine-Tuning API Database Schema
+  vars:
+    _pod: "finetuning-db-init-{{ lookup('password', '/dev/null length=6 chars=ascii_lowercase,digits') }}"
+    _db: "{{ finetune_db.api }}"
+    _overrides:
+      spec:
+        restartPolicy: Never
+        automountServiceAccountToken: false
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 70
+          runAsGroup: 70
+          seccompProfile: {type: RuntimeDefault}
+        containers:
+          - name: psql
+            image: "{{ finetune_psql_image }}"
+            stdin: true
+            stdinOnce: true
+            env:
+              - {name: PGHOST, value: "{{ _db.host }}"}
+              - {name: PGPORT, value: "{{ _db.port }}"}
+              - {name: PGDATABASE, value: "{{ _db.database }}"}
+              - {name: PGUSER, value: "{{ _db.username }}"}
+            command:
+              - sh
+              - -euc
+              - |
+                read -r PGPASSWORD; export PGPASSWORD
+                n=$(psql -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema()")
+                # The script is idempotent (IF NOT EXISTS, ADD COLUMN IF NOT
+                # EXISTS, ON CONFLICT), so it runs on upgrades too and adds
+                # columns that older schemas lack.
+                psql -v ON_ERROR_STOP=1 -q -f -
+                if [ "$n" = 0 ]; then
+                  echo "schema initialized"
+                else
+                  echo "schema upgraded ($n tables before)"
+                fi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: {drop: [ALL]}
   shell: |
-    helm upgrade --install finetuning-service-postgresql {{ finetune_api_source_path }}/helm-charts/postgresql \
-      --namespace {{ finetune_api_namespace }} \
-      --set auth.username={{ finetune_api_postgres_username }} \
-      --set auth.password={{ finetune_api_postgres_password }} \
-      --set auth.database={{ finetune_api_postgres_database }} \
-      --set persistence.enabled=true \
-      --set persistence.storageClass={{ finetune_persistence_storage_class }} \
-      --set persistence.size={{ finetune_api_postgres_storage_size }} \
-      --wait --timeout 5m
+    set -euo pipefail
+    { printf '%s\n' "$FT_DB_PASSWORD"; cat {{ (finetune_api_source_path ~ '/app/sql/init-db.sql') | quote }}; } |
+      kubectl run {{ _pod }} -n {{ finetune_api_namespace }} -i --rm --restart=Never --quiet \
+        --image={{ finetune_psql_image | quote }} --overrides={{ _overrides | to_json | quote }}
+  args:
+    executable: /bin/bash
+  environment:
+    FT_DB_PASSWORD: "{{ _db.password }}"
+  register: finetune_api_schema
+  changed_when: "'schema initialized' in finetune_api_schema.stdout"
   run_once: true
   no_log: true
 
@@ -108,7 +154,9 @@
       --set networkPolicy.ambientMesh={{ (finetune_namespace_labels['istio.io/dataplane-mode'] | default('')) == 'ambient' }} \
       --set-string app.config.nvidiaApiUrl={{ nvidia_finetune_backend_url | quote }} \
       --set-string app.config.nvidiaKeycloakVerifySsl={{ nvidia_keycloak_verify_ssl | default('true') | string }} \
-      --set-string secrets.databaseUrl={{ ('postgresql://' + finetune_api_postgres_username + ':' + finetune_api_postgres_password + '@finetuning-service-postgresql.' + finetune_api_namespace + '.svc.cluster.local:' + finetune_api_postgres_port + '/' + finetune_api_postgres_database) | quote }} \
+      --set-string waitForDatabase.host={{ finetune_db.api.host | quote }} \
+      --set waitForDatabase.port={{ finetune_db.api.port | int }} \
+      --set-string secrets.databaseUrl={{ ('postgresql://' + finetune_db.api.url_auth) | quote }} \
       --set-string secrets.nvidiaKeycloakTokenUrl={{ nvidia_keycloak_token_url | quote }} \
       --set-string secrets.nvidiaKeycloakClientId={{ nvidia_keycloak_client_id | quote }} \
       --set-string secrets.nvidiaKeycloakClientSecret={{ nvidia_keycloak_client_secret | quote }} \
@@ -116,28 +164,6 @@
       --wait --timeout 5m
   run_once: true
   no_log: true
-
-- name: Initialize Fine-Tuning API Database Schema
-  shell: |
-    POD_NAME=$(kubectl get pods -n {{ finetune_api_namespace }} -l app=postgres \
-      -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
-    if [ -z "$POD_NAME" ]; then
-      echo "ERROR: PostgreSQL pod not found!"
-      exit 1
-    fi
-    TABLE_COUNT=$(kubectl exec -n {{ finetune_api_namespace }} "$POD_NAME" -- \
-      psql -U {{ finetune_api_postgres_username }} -d {{ finetune_api_postgres_database }} \
-      -tAc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public';" 2>/dev/null || echo "0")
-    if [ "$TABLE_COUNT" = "0" ]; then
-      echo "Initializing database schema from init-db.sql..."
-      kubectl exec -n {{ finetune_api_namespace }} -i "$POD_NAME" -- \
-        psql -U {{ finetune_api_postgres_username }} -d {{ finetune_api_postgres_database }} \
-        < {{ finetune_api_source_path }}/app/sql/init-db.sql
-      echo "Database schema initialized successfully"
-    else
-      echo "Database already initialized ($TABLE_COUNT tables found), skipping"
-    fi
-  run_once: true
 
 # Set by build-images.yml, and only when the image was actually rebuilt in this
 # run. See the comment there: the `latest` tag makes a rebuild invisible to

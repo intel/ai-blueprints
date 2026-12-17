@@ -8,37 +8,15 @@
 ###########################################################################
 # Deploy Infrastructure
 ###########################################################################
-- name: Deploy MinIO Shared Storage
-  shell: |
-    helm upgrade --install dataprep-minio {{ dataprep_source_path }}/helmcharts/minio-data-store \
-      --namespace {{ dataprep_namespace }} \
-      --set auth.rootUser={{ finetune_minio_access_key }} \
-      --set auth.rootPassword={{ finetune_minio_secret_key }} \
-      --set persistence.enabled=true \
-      --set persistence.storageClass={{ finetune_persistence_storage_class }} \
-      --set persistence.size={{ finetune_minio_storage_size }} \
-      --wait --timeout 10m
-  run_once: true
-  no_log: true
-
-- name: Deploy DataPrep PostgreSQL
-  shell: |
-    helm upgrade --install dataprep-postgres {{ dataprep_source_path }}/helmcharts/postgres \
-      --namespace {{ dataprep_namespace }} \
-      --set postgresql.username={{ dataprep_postgres_username }} \
-      --set postgresql.password={{ dataprep_postgres_password }} \
-      --set postgresql.database={{ dataprep_postgres_database }} \
-      --set persistence.enabled=true \
-      --set persistence.storageClass={{ finetune_persistence_storage_class }} \
-      --set persistence.size={{ dataprep_postgres_storage_size }} \
-      --wait --timeout 10m
-  run_once: true
-  no_log: true
-
+# The database and the bucket are the platform's (Toolkit Manager's shared
+# PostgreSQL and object store), read in tasks/shared-postgres.yml and
+# tasks/shared-object-store.yml. Only the Celery broker is this use case's own:
+# the platform has no shared Redis.
 - name: Deploy DataPrep Redis
   shell: |
     helm upgrade --install dataprep-redis {{ dataprep_source_path }}/helmcharts/redis-broker \
       --namespace {{ dataprep_namespace }} \
+      --set networkPolicy.ambientMesh={{ (finetune_namespace_labels['istio.io/dataplane-mode'] | default('')) == 'ambient' }} \
       --set persistence.enabled=true \
       --set persistence.storageClass={{ finetune_persistence_storage_class }} \
       --set persistence.size={{ dataprep_redis_storage_size }} \
@@ -59,8 +37,8 @@
         namespace: "{{ dataprep_namespace }}"
       type: Opaque
       stringData:
-        access-key: "{{ finetune_minio_access_key }}"
-        secret-key: "{{ finetune_minio_secret_key }}"
+        access-key: "{{ finetune_s3.access_key }}"
+        secret-key: "{{ finetune_s3.secret_key }}"
   run_once: true
   no_log: true
 
@@ -75,10 +53,11 @@
         namespace: "{{ finetune_inference_namespace }}"
       type: Opaque
       stringData:
-        MINIO_HOST: "dataprep-minio.{{ dataprep_namespace }}.svc.cluster.local"
-        MINIO_PORT: "{{ finetune_minio_port }}"
-        MINIO_ACCESS_KEY: "{{ finetune_minio_access_key }}"
-        MINIO_SECRET_KEY: "{{ finetune_minio_secret_key }}"
+        MINIO_HOST: "{{ finetune_s3.host }}"
+        MINIO_PORT: "{{ finetune_s3.port }}"
+        MINIO_ACCESS_KEY: "{{ finetune_s3.access_key }}"
+        MINIO_SECRET_KEY: "{{ finetune_s3.secret_key }}"
+        MINIO_SECURE: "{{ finetune_s3.secure }}"
   run_once: true
   no_log: true
 
@@ -93,7 +72,7 @@
         namespace: "{{ dataprep_namespace }}"
       type: Opaque
       stringData:
-        password: "{{ dataprep_postgres_password }}"
+        password: "{{ finetune_db.dataprep.password }}"
   run_once: true
   no_log: true
 
@@ -109,26 +88,26 @@
       data:
         HOST: "0.0.0.0"
         PORT: "{{ dataprep_service_port }}"
-        DB_HOST: "postgres.{{ dataprep_namespace }}.svc.cluster.local"
-        DB_PORT: "{{ dataprep_postgres_port }}"
-        DB_NAME: "{{ dataprep_postgres_database }}"
-        DB_USER: "{{ dataprep_postgres_username }}"
+        DB_HOST: "{{ finetune_db.dataprep.host }}"
+        DB_PORT: "{{ finetune_db.dataprep.port }}"
+        DB_NAME: "{{ finetune_db.dataprep.database }}"
+        DB_USER: "{{ finetune_db.dataprep.username }}"
         DB_POOL_SIZE: "10"
         DB_MAX_OVERFLOW: "20"
         DB_POOL_RECYCLE: "3600"
         CELERY_BROKER_URL: "redis://dataprep-redis-redis.{{ dataprep_namespace }}.svc.cluster.local:{{ dataprep_redis_port }}/0"
         CELERY_RESULT_BACKEND: "redis://dataprep-redis-redis.{{ dataprep_namespace }}.svc.cluster.local:{{ dataprep_redis_port }}/0"
-        MINIO_ENDPOINT: "dataprep-minio.{{ dataprep_namespace }}.svc.cluster.local:{{ finetune_minio_port }}"
+        MINIO_ENDPOINT: "{{ finetune_s3.endpoint }}"
         MINIO_BUCKET_NAME: "{{ dataprep_minio_bucket }}"
-        MINIO_ACCESS_KEY: "{{ finetune_minio_access_key }}"
-        MINIO_SECURE: "{{ finetune_minio_secure | string }}"
+        MINIO_ACCESS_KEY: "{{ finetune_s3.access_key }}"
+        MINIO_SECURE: "{{ finetune_s3.secure }}"
         MINIO_REGION: "{{ finetune_minio_region }}"
         MINIO_CERT_VERIFY: "false"
         # Q&A generation calls the platform's LiteLLM
         LLM_API_BASE: "{{ genai_gateway_url }}/v1"
         LLM_MODEL_ID: "{{ dataprep_llm_model_name }}"
         # LiteLLM gateway model registry, used by the Langfuse import model filter
-        GENAI_GATEWAY_URL: "{{ genai_gateway_url | default('http://genai-gateway-service.genai-gateway.svc.cluster.local:4000') }}"
+        GENAI_GATEWAY_URL: "{{ genai_gateway_url }}"
   run_once: true
 
 - name: Create Data Prep Secret
@@ -142,10 +121,34 @@
         namespace: "{{ dataprep_namespace }}"
       type: Opaque
       stringData:
-        DB_PASSWORD: "{{ dataprep_postgres_password }}"
-        MINIO_SECRET_KEY: "{{ finetune_minio_secret_key }}"
+        DB_PASSWORD: "{{ finetune_db.dataprep.password }}"
+        MINIO_SECRET_KEY: "{{ finetune_s3.secret_key }}"
         LLM_API_KEY: "{{ dataprep_llm_api_key }}"
         LITELLM_MASTER_KEY: "{{ litellm_master_key | default('') }}"
+  run_once: true
+  no_log: true
+
+# Keys and tokens for the backend only. The chart loads this Secret with envFrom,
+# so none of these values appear in the Deployment or Pod spec.
+- name: Create Data Prep Backend Secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: data-prep-backend-secret
+        namespace: "{{ dataprep_namespace }}"
+      type: Opaque
+      stringData:
+        LLM_API_KEY: "{{ dataprep_llm_api_key }}"
+        LANGFUSE_SECRET_KEY: "{{ langfuse_secret_key | default('') }}"
+        # "publicKey:secretKey" pairs, see the comments on the env list below.
+        LANGFUSE_PROJECT_KEYS: "{{ langfuse_project_keys | default('') }}"
+        LANGFUSE_ORG_KEYS: "{{ langfuse_org_keys | default('') }}"
+        LITELLM_MASTER_KEY: "{{ litellm_master_key | default('') }}"
+        # Verifies the per-job token training pods present on the files routes.
+        FILES_JOB_TOKEN_SECRET: "{{ files_job_token_secret }}"
   run_once: true
   no_log: true
 
@@ -156,20 +159,20 @@
       - { name: "PORT", value: "{{ dataprep_service_port }}" }
       - { name: "API_BASE_PATH", value: "{{ dataprep_base_path }}/dataprep" }
       - { name: "ROOT_PATH", value: "{{ dataprep_base_path }}/dataprep" }
-      - { name: "MINIO_ENDPOINT", value: "dataprep-minio.{{ dataprep_namespace }}.svc.cluster.local:{{ finetune_minio_port }}" }
+      - { name: "MINIO_ENDPOINT", value: "{{ finetune_s3.endpoint }}" }
       # MINIO_ACCESS_KEY, MINIO_SECRET_KEY and DB_PASSWORD are NOT listed here:
       # the chart injects them from minio-credentials / postgres-credentials
       # (secretEnv). Listing them as well emitted each name twice, which made
       # Kubernetes reject the Deployment patch and left the release "failed",
       # with the plaintext copy winning on the pods that did start.
       - { name: "MINIO_BUCKET_NAME", value: "{{ dataprep_minio_bucket }}" }
-      - { name: "MINIO_SECURE", value: "{{ finetune_minio_secure | string }}" }
+      - { name: "MINIO_SECURE", value: "{{ finetune_s3.secure }}" }
       - { name: "MINIO_REGION", value: "{{ finetune_minio_region }}" }
       - { name: "MINIO_CERT_VERIFY", value: "false" }
-      - { name: "DB_HOST", value: "postgres.{{ dataprep_namespace }}.svc.cluster.local" }
-      - { name: "DB_PORT", value: "{{ dataprep_postgres_port }}" }
-      - { name: "DB_NAME", value: "{{ dataprep_postgres_database }}" }
-      - { name: "DB_USER", value: "{{ dataprep_postgres_username }}" }
+      - { name: "DB_HOST", value: "{{ finetune_db.dataprep.host }}" }
+      - { name: "DB_PORT", value: "{{ finetune_db.dataprep.port }}" }
+      - { name: "DB_NAME", value: "{{ finetune_db.dataprep.database }}" }
+      - { name: "DB_USER", value: "{{ finetune_db.dataprep.username }}" }
       - { name: "DB_POOL_SIZE", value: "10" }
       - { name: "DB_MAX_OVERFLOW", value: "20" }
       - { name: "DB_POOL_RECYCLE", value: "3600" }
@@ -177,23 +180,23 @@
       - { name: "CELERY_RESULT_BACKEND", value: "redis://dataprep-redis-redis.{{ dataprep_namespace }}.svc.cluster.local:{{ dataprep_redis_port }}/0" }
       - { name: "LLM_API_BASE", value: "{{ genai_gateway_url }}/v1" }
       - { name: "LLM_MODEL_ID", value: "{{ dataprep_llm_model_name }}" }
-      - { name: "LLM_API_KEY", value: "{{ dataprep_llm_api_key }}" }
-      - { name: "LANGFUSE_URL", value: "{{ langfuse_url | default('http://genai-gateway-trace-web.genai-gateway.svc.cluster.local:3000') }}" }
+      # LLM_API_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_PROJECT_KEYS, LANGFUSE_ORG_KEYS,
+      # LITELLM_MASTER_KEY and FILES_JOB_TOKEN_SECRET come from
+      # data-prep-backend-secret (envFromSecret), not from this list.
+      - { name: "LANGFUSE_URL", value: "{{ langfuse_url }}" }
       # Default project for the trace import page. Langfuse API keys are
-      # project-scoped, so this pair also decides which project it opens on.
+      # project-scoped, so this key (with LANGFUSE_SECRET_KEY) also decides which
+      # project it opens on.
       - { name: "LANGFUSE_PUBLIC_KEY", value: "{{ langfuse_public_key | default('') }}" }
-      - { name: "LANGFUSE_SECRET_KEY", value: "{{ langfuse_secret_key | default('') }}" }
-      # Extra projects for the import page's project dropdown, as
-      # "publicKey:secretKey" pairs separated by commas. Each project's id and
-      # name are read back from Langfuse, so only keys go here.
-      - { name: "LANGFUSE_PROJECT_KEYS", value: "{{ langfuse_project_keys | default('') }}" }
-      # Organization-scoped key pairs, same "publicKey:secretKey" form, one per
+      # LANGFUSE_PROJECT_KEYS: extra projects for the import page's project
+      # dropdown, as "publicKey:secretKey" pairs separated by commas. Each
+      # project's id and name are read back from Langfuse, so only keys go there.
+      # LANGFUSE_ORG_KEYS: organization-scoped key pairs, same form, one per
       # organization. These are what make the dropdown reflect Langfuse itself: a
       # project key only ever sees its own project, so without an organization key
       # a project created after deployment never appears. Create one in Langfuse
       # under Organization settings -> API Keys (the org key cannot read traces,
       # only list projects and manage their keys).
-      - { name: "LANGFUSE_ORG_KEYS", value: "{{ langfuse_org_keys | default('') }}" }
       # Whether a project discovered through an organization key gets a project
       # key minted for it on first import — without this it is listed but not
       # readable, and each new project needs a config change plus a redeploy.
@@ -207,11 +210,8 @@
       # LiteLLM gateway: restricts the Langfuse import model filter to deployed
       # models. Without the master key the filter degrades to "models seen in
       # traces" instead of failing.
-      - { name: "GENAI_GATEWAY_URL", value: "{{ genai_gateway_url | default('http://genai-gateway-service.genai-gateway.svc.cluster.local:4000') }}" }
-      - { name: "LITELLM_MASTER_KEY", value: "{{ litellm_master_key | default('') }}" }
-      # Verifies the per-job token training pods present on the files routes.
-      - { name: "FILES_JOB_TOKEN_SECRET", value: "{{ files_job_token_secret }}" }
-      - { name: "ALLOWED_ORIGINS", value: "https://{{ cluster_url }}" }
+      - { name: "GENAI_GATEWAY_URL", value: "{{ genai_gateway_url }}" }
+      - { name: "ALLOWED_ORIGINS", value: "https://{{ finetune_host }}" }
   run_once: true
   no_log: true
 
@@ -225,7 +225,13 @@
       --set image.pullPolicy={{ dataprep_image_pull_policy }} \
       --set service.port={{ dataprep_service_port | int }} \
       --set service.targetPort={{ dataprep_service_port | int }} \
+      --set networkPolicy.ambientMesh={{ (finetune_namespace_labels['istio.io/dataplane-mode'] | default('')) == 'ambient' }} \
+      --set-string networkPolicy.ingress.gateway.name={{ platform_gateway_name | quote }} \
+      --set-string networkPolicy.ingress.gateway.namespace={{ platform_gateway_namespace | quote }} \
+      --set-string networkPolicy.ingress.gateway.controllerNamespace={{ platform_gateway_namespace | quote }} \
+      --set-json 'networkPolicy.ingress.fromNamespaces={{ [finetune_api_namespace, finetune_engine_namespace, finetune_engine_train_namespace] | to_json }}' \
         --set-json env='{{ dataprep_backend_env | to_json }}' \
+        --set envFromSecret=data-prep-backend-secret \
         --force \
       --wait --timeout 10m
   run_once: true
@@ -257,10 +263,24 @@
               app: dataprep-celery-worker
               component: worker
           spec:
+            # Pod Security "restricted": the namespace may carry it (Toolkit
+            # Manager labels a shared database's consumer namespace).
+            automountServiceAccountToken: false
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 1000      # appuser in the image
+              runAsGroup: 1000
+              fsGroup: 1000
+              seccompProfile:
+                type: RuntimeDefault
             containers:
             - name: celery-worker
               image: "{{ dataprep_celery_image_repository }}:{{ dataprep_celery_image_tag }}"
               imagePullPolicy: "{{ dataprep_image_pull_policy }}"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
               command: ["celery"]
               args:
                 - "-A"

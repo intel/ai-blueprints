@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { signIn } from 'next-auth/react';
+import { getProviders, signIn } from 'next-auth/react';
 import { Typography, Spin } from 'antd';
 import { AuthModal, useNextAuth } from '@/src/features/auth';
 import { useGlobalState } from '@core/state/globalState';
@@ -34,14 +34,22 @@ export default function LoginPage() {
    * Deliberately attempted unconditionally instead of behind a NEXT_PUBLIC_
    * build-time flag: those are baked into the bundle at build time, which would
    * mean rebuilding the image just to switch auth modes. If the provider is not
-   * registered, or no header is present, this fails harmlessly and the normal
-   * form is shown.
+   * registered (checked first), or no header is present, the normal form is
+   * shown.
    */
   useEffect(() => {
     if (isLoading || isAuthenticated || ssoSettled) return;
     let cancelled = false;
     (async () => {
       try {
+        // signIn() for a provider that is not registered navigates to the
+        // sign-in page even with redirect: false, which reloads this page in a
+        // loop. Only try it when the server registered the gateway provider.
+        const providers = await getProviders();
+        if (!providers?.['oidc-proxy']) {
+          if (!cancelled) setSsoSettled(true);
+          return;
+        }
         const res = await signIn('oidc-proxy', { redirect: false });
         if (!cancelled && !res?.error) {
           router.push('/');

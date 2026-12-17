@@ -2,8 +2,10 @@
 .git
 .gitignore
 README.md
-.env.local
-.env.*.local
+# Local environment files hold secrets (NEXTAUTH_SECRET, ...); keep only the example
+.env
+.env.*
+!.env.example
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

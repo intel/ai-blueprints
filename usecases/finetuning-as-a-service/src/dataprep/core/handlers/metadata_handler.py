@@ -75,7 +75,14 @@ class MetadataHandler:
             user_id: User identifier to associate with the file (optional)
 
         Returns:
-            True if added successfully, False otherwise
+            True once the record is committed.
+
+        Raises:
+            SQLAlchemyError: the record could not be written. Not turned into a
+                False return: the producers (uploads, Celery dataset writers,
+                Langfuse import) hand the file ID out right after this call, and
+                a swallowed failure let them report a file the Files API could
+                never return.
         """
         try:
             # Check if file already exists
@@ -104,7 +111,7 @@ class MetadataHandler:
         except SQLAlchemyError:
             self.db.rollback()
             logger.exception("Database error while adding metadata for %s", file_id)
-            return False
+            raise
 
     def delete(self, file_id: str, user_id: Optional[str] = None) -> bool:
         """

@@ -33,6 +33,7 @@ const AppHeader = ({ collapsed, onCollapse, theme, onThemeChange, onAuthClick }:
           type="text"
           icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
           onClick={onCollapse}
+          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           style={{
             fontSize: '16px',
             height: 64,
@@ -49,6 +50,7 @@ const AppHeader = ({ collapsed, onCollapse, theme, onThemeChange, onAuthClick }:
           type="text"
           icon={theme === 'dark' ? <SunOutlined /> : <MoonOutlined />}
           onClick={onThemeChange}
+          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
           style={{
             fontSize: '16px',
             width: 64,

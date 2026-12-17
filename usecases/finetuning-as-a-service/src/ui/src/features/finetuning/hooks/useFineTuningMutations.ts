@@ -17,8 +17,9 @@ export function useCreateFineTuningJob(
   const queryClient = useQueryClient();
 
   return useMutation({
+    ...options,
     mutationFn: (request: CreateFineTuningJobRequest) => fineTuningApi.createFineTuningJob(request),
-    onSuccess: (data) => {
+    onSuccess: (data, ...rest) => {
       invalidateQueries.fineTuning.jobs.lists();
       queryClient.setQueryData(queryKeys.fineTuning.jobs.detail(data.id), data);
       queryClient.setQueriesData(
@@ -32,11 +33,12 @@ export function useCreateFineTuningJob(
           };
         }
       );
+      return options?.onSuccess?.(data, ...rest);
     },
-    onError: (error) => {
+    onError: (error, ...rest) => {
       handleQueryError(error);
+      return options?.onError?.(error, ...rest);
     },
-    ...options,
   });
 }
 

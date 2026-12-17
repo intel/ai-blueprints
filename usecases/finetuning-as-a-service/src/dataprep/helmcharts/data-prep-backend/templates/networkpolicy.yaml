@@ -1,0 +1,51 @@
+{{- /* Copyright (C) 2026 Intel Corporation */ -}}
+{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- if .Values.networkPolicy.enabled }}
+# Data Prep takes the user from X-Forwarded-User, which the platform gateway
+# writes from the signed-in token, and from per-job tokens. So only the callers
+# below may reach it: the gateway's Envoy proxies (browsers, remote training
+# pods), the Fine-Tuning API and engine, local training pods, and this
+# namespace (the Celery worker). Any other pod in the cluster is refused.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: data-prep-backend
+spec:
+  podSelector:
+    matchLabels:
+      app: data-prep-backend
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    {{- with .Values.networkPolicy.ingress.gateway }}
+    # Matched by namespace AND pod labels: labels alone could be copied by any pod.
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ .controllerNamespace }}
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: envoy
+          app.kubernetes.io/component: proxy
+          gateway.envoyproxy.io/owning-gateway-name: {{ .name }}
+          gateway.envoyproxy.io/owning-gateway-namespace: {{ .namespace }}
+    {{- end }}
+    {{- range .Values.networkPolicy.ingress.fromNamespaces }}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ . }}
+    {{- end }}
+    - podSelector: {}   # this namespace
+    ports:
+    - protocol: TCP
+      port: {{ .Values.service.targetPort }}
+    {{- if .Values.networkPolicy.ambientMesh }}
+    # Istio ambient carries mesh traffic to the destination's ztunnel (HBONE).
+    - protocol: TCP
+      port: 15008
+  # Istio ambient: kubelet probes are SNATed to this link-local address.
+  - from:
+    - ipBlock:
+        cidr: 169.254.7.127/32
+    {{- end }}
+{{- end }}

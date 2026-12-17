@@ -10,7 +10,7 @@ parts. For installation see [deployment.md](deployment.md).
 | Fine-Tuning UI | `src/ui` (Next.js) | `src/ui/deployment/helmcharts/finetuning-ui-chart` | Datasets, jobs, deployments, semantic routes |
 | Fine-Tuning API | `src/api` (FastAPI) | `src/api/helm-charts/finetuning-api` | OpenAI-compatible fine-tuning jobs; model deployment; semantic routing |
 | Fine-Tuning Engine | `src/engine` (FastAPI + trainer) | `src/engine/helm-charts/finetuning-engine` | Turns each job into a Kubernetes Job on the GPU cluster (Unsloth) |
-| Data Prep | `src/dataprep` (FastAPI + Celery) | `src/dataprep/helmcharts/*` | Files API, Q&A generation, Langfuse trace import, S3 storage (SeaweedFS) |
+| Data Prep | `src/dataprep` (FastAPI + Celery) | `src/dataprep/helmcharts/*` | Files API, Q&A generation, Langfuse trace import; files in the platform's shared object store |
 | Routes | — | `helm-charts/gateway-routes` | Its routes on the platform's Envoy Gateway, sign-in included |
 | Serving | — | Intel® Inference Toolkit (KServe) | Fine-tuned models and the router's encoder, as `LLMInferenceService`s |
 | Keycloak | — | Toolkit Manager (`keycloak` role) | Sign-in through its `platform` realm; this use case adds two clients and a group |
@@ -26,11 +26,14 @@ Everything it needs is read from the running cluster by
 
 | Needed | Read from |
 |---|---|
-| Cluster host | `https-apex` listener of Gateway `envoy-gateway-system/eg-gateway` |
+| Base domain | `https-apex` listener of Gateway `envoy-gateway-system/eg-gateway` |
+| Routing and TLS mode | `global_config.yaml` of the Toolkit Manager environment (`toolkit_manager_dir`, `toolkit_manager_env`) |
 | LiteLLM master key | Secret `litellm/litellm-master-key` |
 | Langfuse project keys | Secret `litellm/langfuse-api-keys` |
 | Keycloak issuer | `spec.hostname` of the Keycloak resource `keycloak/keycloak`, realm `platform` |
-| Hugging Face token | Secret `finetuning-models/hugging-face-token` |
+| Hugging Face token | Secret `llm-inference/hf-token` (model-manager's), or `HF_TOKEN`; copied to `finetuning-models/hf-token` |
+| Databases | Secret `<name>-db-secret` in each namespace, from the shared PostgreSQL (`postgresql_databases`) |
+| Object store endpoint | Secret `monitoring/object-store-credentials`, key `endpoint` (the S3 key is `finetune_object_store_secret_key`) |
 | Image registry | `registry.kube-system.svc.cluster.local:5000` (Kubespray) |
 
 The platform shapes three things here:
@@ -60,9 +63,16 @@ identity provider of its own (no extra component for OSPDT/BOM).
 
 The platform's Envoy Gateway owns ports 80/443 and terminates TLS. The chart
 `helm-charts/gateway-routes` (release `finetuning-gateway-routes` in
-`finetuning-api`) puts three HTTPRoutes on its `https-apex` listener; LiteLLM
-is on its own host (`litellm.<domain>`), so nothing here can interfere with
-model traffic.
+`finetuning-api`) has three HTTPRoutes. They attach where Toolkit Manager's
+gateway role (`roles/gateway`, `publish.yaml`) publishes this use case: a
+ListenerSet `finetuning-api/finetuning-as-a-service` for the host
+`finetuning-as-a-service.<domain>` in subdomain mode, or the apex listener with
+a path grant for `/finetuning-as-a-service` in path mode. The same role adds the
+portal tile, and `route_auth_exempt.yaml` exempts the jobs and public routes
+from the Gateway-wide JWT check. The sign-in policy is the chart's own, in the
+shape of that role's `route_sso.yaml`, because it must pass the user to the
+backends (`claimToHeaders`), which the helper cannot. LiteLLM is on its own host
+(`litellm.<domain>`), so nothing here can interfere with model traffic.
 
 | Route | Paths | Policy |
 |---|---|---|
@@ -116,20 +126,29 @@ client address on in a form a caller cannot forge.
 
 ## Secrets
 
-`playbooks/tasks/resolve-secrets.yml` owns every password and shared secret.
-Each is taken from, in order: the config file, the state Secret
-`finetuning-api/finetuning-as-a-service-secrets`, or a new random value. The result is written back to the
-state Secret. Postgres reads its credentials only when it first initialises a
-volume, so a rotated value would lock the service out of its own data. (The S3
-store takes its access key from a Secret on every start, but Data Prep and the
-model init containers would still hold the old one.) That is why nothing is ever
-regenerated once stored.
+`playbooks/tasks/resolve-secrets.yml` owns the secrets that are this use case's
+own: the key that signs the per-job file tokens and the UI's session key. Each
+is taken from, in order: the config file, the state Secret
+`finetuning-api/finetuning-as-a-service-secrets`, or a new random value, and
+written back to the state Secret, so it is never regenerated once stored.
 
-Secrets are never logged (`no_log`) and are fed to in-pod commands on stdin.
-The clients and the group in the `platform` realm are reconciled through the
-admin API using the admin credentials already in the Keycloak pod's
-environment, so they never pass through Ansible. The browser client's secret is
-also put, as key `client-secret`, into the Secret Envoy reads
+The database credentials are the platform's: Toolkit Manager's PostgreSQL role
+creates each database and user and copies Secret `<name>-db-secret` into its
+namespace (`playbooks/tasks/shared-postgres.yml` reads them). The S3 user is the
+`finetuning` entry of the platform's `object_store_consumers`; its secret key is
+set once, by the operator, there and in `finetune-config.cfg`
+(`playbooks/tasks/shared-object-store.yml`). The API's schema
+(`app/sql/init-db.sql`) is loaded into its empty database by a short-lived psql
+client pod in `finetuning-api`, with the password and the SQL on stdin.
+
+Secrets are never logged (`no_log`). The two Keycloak clients are not among
+them: `playbooks/tasks/keycloak-clients.yml` converges them on every run with
+Toolkit Manager's own helper (`roles/keycloak`, `oidc_client.yaml`, from the
+checkout in `toolkit_manager_dir`), which generates each client secret once and
+keeps it in `keycloak/platform-<client>-client`, so a re-run never rotates it.
+The group `finetuning-users` is added with the same role's `kcadm.yaml`, which
+runs `kcadm.sh` in the Keycloak pod without a shell. The browser client's secret
+is also put, as key `client-secret`, into the Secret Envoy reads
 (`finetuning-api/finetuning-as-a-service-sso`).
 
 ## Training
@@ -255,20 +274,23 @@ that fails, leaving the running router alone.
 The fallback ("everything else") can be any chat model LiteLLM serves:
 `model_info.mode` of `chat`, or unset, LiteLLM's default, which is how the
 platform registers its own models. Routers and embedding models are excluded.
-The encoder is `BAAI/bge-base-en-v1.5`, the `LLMInferenceService`
-`finetuning-models/finetuning-embedding` deployed by
-`playbooks/deploy-embedding-model.yml` from the same model store; the API
-registers it as `mode: embedding` with `encoding_format: float` (vLLM rejects
-the `null` LiteLLM sends otherwise).
+The encoder is the inference toolkit's catalog model `bge-base-en`
+(`BAAI/bge-base-en-v1.5`) in `llm-inference`. `playbooks/deploy-embedding-model.yml`
+uses it when the platform already serves it, and otherwise deploys it with
+Toolkit Manager's `model-manager`, labelled
+`app.kubernetes.io/part-of=finetuning-as-a-service` so that uninstall removes only
+a copy deployed for this use case. model-manager registers it with LiteLLM as
+`mode: embedding` (provider `hosted_vllm`, so no `encoding_format` workaround is
+needed), and the API finds it there.
 
 ## Where state lives
 
 | State | Store |
 |---|---|
-| Jobs, deployments, routes | Postgres `finetuning-api/finetuning-service-postgresql` |
-| Engine job history and logs | Postgres + log volume in `finetuning-engine` |
-| Datasets and trained models | SeaweedFS S3 `dataprep/dataprep-minio`, bucket `dataprep`, at `<user_id>/<file_id>` |
-| File metadata, Q&A jobs | Postgres `dataprep/postgres` |
+| Jobs, deployments, routes | Database `finetuning-api` in the shared PostgreSQL |
+| Engine job history and logs | Database `finetuning-engine` in the shared PostgreSQL, plus the log volume in `finetuning-engine` |
+| Datasets and trained models | Bucket `finetuning-dataprep` in the platform's shared object store, at `<user_id>/<file_id>` |
+| File metadata, Q&A jobs | Database `finetuning-dataprep` in the shared PostgreSQL |
 | Deployed models | `LLMInferenceService`s in `finetuning-models`, plus their LiteLLM registrations |
 | Base models | PVC `finetuning-models/finetuning-model-store` |
 | Generated secrets | Secret `finetuning-api/finetuning-as-a-service-secrets` |

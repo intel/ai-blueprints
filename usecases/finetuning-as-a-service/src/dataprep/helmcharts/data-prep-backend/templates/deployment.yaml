@@ -25,6 +25,11 @@ spec:
         imagePullPolicy: {{ .Values.image.pullPolicy }}
         ports:
         - containerPort: {{ .Values.service.targetPort }}
+        {{- with .Values.envFromSecret }}
+        envFrom:
+        - secretRef:
+            name: {{ . }}
+        {{- end }}
         env:
         {{- range .Values.env }}
         - name: {{ .name }}

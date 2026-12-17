@@ -179,7 +179,7 @@ if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
         "app.main:app",
-        host="0.0.0.0",
+        host="0.0.0.0",  # nosec B104 - in its container; the Service and NetworkPolicy limit who reaches it
         port=8000,
         reload=settings.is_development,
         log_level=settings.log_level.value.lower()

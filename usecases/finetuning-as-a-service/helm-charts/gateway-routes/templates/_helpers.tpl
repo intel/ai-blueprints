@@ -11,11 +11,7 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 
 {{- define "routes.parentRefs" -}}
 parentRefs:
-  - group: gateway.networking.k8s.io
-    kind: Gateway
-    name: {{ .Values.platformGateway.name }}
-    namespace: {{ .Values.platformGateway.namespace }}
-    sectionName: {{ .Values.platformGateway.sectionName }}
+  - {{ required "parentRef is required (set by Toolkit Manager's gateway publish)" .Values.parentRef | toYaml | nindent 4 | trim }}
 hostnames:
   - {{ required "host is required" .Values.host | quote }}
 {{- end -}}

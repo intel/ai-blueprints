@@ -48,11 +48,11 @@ export function useFileName(
     select: (file: FileObject) => file.filename,
     enabled: !!fileId,
     staleTime: 5 * 60 * 1000,
-    retry(_failureCount, error) {
-      if (error.code === '404' && (error.details as { detail?: string })?.detail === 'File not found') {
+    retry(failureCount, error) {
+      if ((error.details as { status?: number } | undefined)?.status === 404) {
         return false;
       }
-      return true;
+      return failureCount < 3;
     },
     ...options,
   });

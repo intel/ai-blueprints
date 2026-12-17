@@ -41,11 +41,32 @@
       {% endif %}
   run_once: true
 
+# The image builds run in a namespace of their own. Rootless BuildKit needs what
+# Pod Security "restricted" (and even "baseline") forbids: Unconfined seccomp and
+# AppArmor for its user namespace, and privilege escalation for newuidmap. (The
+# build context is streamed into each pod by scripts/buildkit-send-context.sh,
+# so the pod may run on any node.) The application namespaces stay restricted
+# (Toolkit Manager labels them so when it creates their databases); only these
+# short-lived build Jobs run here.
+- name: Ensure the Image Build Namespace Exists
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ finetune_build_namespace }}"
+        labels:
+          app.kubernetes.io/part-of: finetuning-as-a-service
+          pod-security.kubernetes.io/enforce: privileged
+          pod-security.kubernetes.io/audit: privileged
+          pod-security.kubernetes.io/warn: privileged
+  run_once: true
+
 - name: Build Data Prep Backend Image with BuildKit
   shell: |
-    kubectl delete job buildkit-data-prep-backend -n {{ dataprep_namespace }} --ignore-not-found=true 2>/dev/null || true
     cd {{ dataprep_source_path }}/buildkit/data-prep && \
-    NAMESPACE={{ dataprep_namespace }} REGISTRY_URL={{ finetune_registry | quote }} {{ buildkit_proxy_args | trim }} ./deploy-dataprep.sh
+    NAMESPACE={{ finetune_build_namespace }} REGISTRY_URL={{ finetune_registry | quote }} {{ buildkit_proxy_args | trim }} ./deploy-dataprep.sh
   run_once: true
 
 ###########################################################################
@@ -53,10 +74,8 @@
 ###########################################################################
 - name: Build Celery Worker Image with BuildKit
   shell: |
-    kubectl delete job buildkit-celery-worker -n {{ dataprep_namespace }} --ignore-not-found=true 2>/dev/null || true
     cd {{ dataprep_source_path }}/buildkit/celery && \
-    NAMESPACE={{ dataprep_namespace }} REGISTRY_URL={{ finetune_registry | quote }} {{ buildkit_proxy_args | trim }} ./deploy-celery.sh
-    kubectl wait --for=condition=complete --timeout=600s job/buildkit-celery-worker -n {{ dataprep_namespace }}
+    NAMESPACE={{ finetune_build_namespace }} REGISTRY_URL={{ finetune_registry | quote }} {{ buildkit_proxy_args | trim }} ./deploy-celery.sh
   run_once: true
 
 ###########################################################################
@@ -69,7 +88,7 @@
 - name: Build Fine-Tuning Engine Image with BuildKit
   shell: |
     cd {{ finetune_engine_source_path }}/buildkit && \
-    NAMESPACE={{ finetune_engine_namespace }} REGISTRY_URL={{ finetune_registry | quote }} {{ buildkit_proxy_args | trim }} ./deploy-engine.sh
+    NAMESPACE={{ finetune_build_namespace }} REGISTRY_URL={{ finetune_registry | quote }} {{ buildkit_proxy_args | trim }} ./deploy-engine.sh
   when: finetune_engine_enabled | default(false) | bool
   run_once: true
 
@@ -79,7 +98,7 @@
 - name: Build Fine-Tuning API Image with BuildKit
   shell: |
     cd {{ finetune_api_source_path }}/buildkit && \
-    NAMESPACE={{ finetune_api_namespace }} REGISTRY_URL={{ finetune_registry | quote }} {{ buildkit_proxy_args | trim }} ./deploy-finetuning.sh
+    NAMESPACE={{ finetune_build_namespace }} REGISTRY_URL={{ finetune_registry | quote }} {{ buildkit_proxy_args | trim }} ./deploy-finetuning.sh
   run_once: true
 
 ###########################################################################
@@ -88,14 +107,37 @@
 - name: Build Fine-Tuning UI Image with BuildKit
   shell: |
     cd {{ finetune_ui_source_path }}/deployment/buildkit && \
-    NAMESPACE={{ finetune_ui_namespace }} \
+    NAMESPACE={{ finetune_build_namespace }} \
     REGISTRY_URL={{ finetune_registry | quote }} {{ buildkit_proxy_args | trim }} \
     NEXT_PUBLIC_BASE_PATH={{ finetune_ui_base_path | quote }} \
-    NEXT_PUBLIC_FILES_BASE_URL={{ ('https://' + cluster_url + finetune_url_prefix) | quote }} \
-    NEXT_PUBLIC_DATAPREP_BASE_URL={{ ('https://' + cluster_url + finetune_url_prefix) | quote }} \
-    NEXT_PUBLIC_FINETUNING_API_URL={{ ('https://' + cluster_url + finetune_url_prefix) | quote }} \
+    NEXT_PUBLIC_FILES_BASE_URL={{ ('https://' + finetune_host + finetune_url_prefix) | quote }} \
+    NEXT_PUBLIC_DATAPREP_BASE_URL={{ ('https://' + finetune_host + finetune_url_prefix) | quote }} \
+    NEXT_PUBLIC_FINETUNING_API_URL={{ ('https://' + finetune_host + finetune_url_prefix) | quote }} \
     NEXT_TELEMETRY_DISABLED=1 \
     ./deploy-frontend.sh
+  run_once: true
+
+# Every build must have finished and pushed: some build scripts only start
+# their Job, and a Job the cluster refuses to run must not pass for a build.
+- name: Wait for Every Image Build
+  shell: |
+    set -uo pipefail
+    job={{ item | quote }}; ns={{ finetune_build_namespace | quote }}
+    if kubectl -n "$ns" wait --for=condition=complete --timeout=1800s "job/$job" >/dev/null 2>&1; then
+      echo "$job: complete"; exit 0
+    fi
+    echo "$job did not complete:" >&2
+    kubectl -n "$ns" get job "$job" -o wide >&2 || true
+    kubectl -n "$ns" get events --field-selector "involvedObject.name=$job" >&2 || true
+    kubectl -n "$ns" logs "job/$job" --tail=40 >&2 || true
+    exit 1
+  args:
+    executable: /bin/bash
+  loop: >-
+    {{ ['buildkit-data-prep-backend', 'buildkit-celery-worker']
+       + (['buildkit-finetuning-engine'] if finetune_engine_enabled | default(false) | bool else [])
+       + ['buildkit-finetuning-service', 'buildkit-frontend'] }}
+  changed_when: false
   run_once: true
 
 - name: Display Build Complete Message

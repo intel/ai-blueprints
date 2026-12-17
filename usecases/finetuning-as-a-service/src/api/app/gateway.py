@@ -135,7 +135,10 @@ class GatewayClient:
         user, not just this route. So this is checked before any restart.
         """
         await self._request(
-            "POST", "/v1/embeddings", {"model": model_name, "input": ["routing check"]}, timeout=30
+            "POST",
+            "/v1/embeddings",
+            {"model": model_name, "input": ["routing check"], "encoding_format": "float"},
+            timeout=30,
         )
 
     async def delete_model(self, model_id: str) -> None:
@@ -157,8 +160,17 @@ class GatewayClient:
         The gateway mints a new id on every ``/model/new``, so an existing entry
         is removed first rather than duplicated. ``api_base`` is a full in-cluster
         name: a short one would be resolved through the gateway's proxy.
+
+        Only entries for this same ``api_base`` are replaced. A name already
+        registered for another endpoint (a platform model, or another job's
+        model) is refused with status 409 instead of being taken over.
         """
-        await self.deregister_model(model_name)
+        if await self.name_taken(model_name, api_base):
+            raise GatewayError(
+                f"The model name {model_name!r} is already registered for another endpoint",
+                status=409,
+            )
+        await self.deregister_model(model_name, api_base=api_base)
         payload = {
             "model_name": model_name,
             "litellm_params": {
@@ -171,12 +183,31 @@ class GatewayClient:
         }
         await self._request("POST", "/model/new", payload)
 
-    async def deregister_model(self, model_name: str) -> int:
-        """Remove every entry with this name; how many there were."""
+    @staticmethod
+    def _api_base(model: Dict[str, Any]) -> str:
+        return str((model.get("litellm_params") or {}).get("api_base") or "").rstrip("/")
+
+    async def name_taken(self, model_name: str, api_base: str) -> bool:
+        """True when ``model_name`` is registered for an endpoint other than ``api_base``."""
+        ours = api_base.rstrip("/")
+        return any(
+            m.get("model_name") == model_name and self._api_base(m) != ours
+            for m in await self.list_models()
+        )
+
+    async def deregister_model(self, model_name: str, api_base: Optional[str] = None) -> int:
+        """
+        Remove the entries with this name; how many there were.
+
+        With ``api_base``, only entries pointing at that endpoint are removed, so
+        a model of the same name served elsewhere is left alone.
+        """
+        ours = api_base.rstrip("/") if api_base is not None else None
         ids = [
             (m.get("model_info") or {}).get("id")
             for m in await self.list_models()
             if m.get("model_name") == model_name
+            and (ours is None or self._api_base(m) == ours)
         ]
         for model_id in filter(None, ids):
             await self.delete_model(model_id)

@@ -61,6 +61,13 @@
         name: finetune_config
       tags: always
 
+    - name: Find the Toolkit Manager Checkout
+      include_tasks:
+        file: tasks/toolkit-manager.yml
+        apply:
+          tags: always
+      tags: always
+
     - name: Discover the Platform
       include_tasks:
         file: tasks/discover-toolkit.yml
@@ -106,10 +113,6 @@
         finetune_train_https_proxy: "{{ finetune_config.finetune_train_https_proxy | default('') }}"
         finetune_train_http_proxy: "{{ finetune_config.finetune_train_http_proxy | default('') }}"
         finetune_train_no_proxy: "{{ finetune_config.finetune_train_no_proxy | default('localhost,127.0.0.1,.svc,.cluster.local', true) }}"
-        # Auto-populate service URLs
-        dataprep_service_url: "https://{{ cluster_url }}/dataprep"
-        finetune_api_service_url: "https://{{ cluster_url }}/training"
-        finetune_ui_service_url: "https://{{ cluster_url }}/finetune/ui"
         # ── Sign-in: the platform realm of the shared Keycloak ───────────────
         keycloak_realm: "{{ finetune_config.keycloak_realm | default('platform', true) }}"
         oidc_client_id: "{{ finetune_config.oidc_client_id | default('finetuning-ui', true) }}"
@@ -154,7 +157,8 @@
     # in-cluster, where pods exchange codes and fetch keys.
     - name: Set the Issuer URLs
       set_fact:
-        keycloak_issuer: "{{ keycloak_public_url }}{{ keycloak_relative_path }}/realms/{{ keycloak_realm }}"
+        # The CR hostname is the full frontend URL (with /keycloak in path mode).
+        keycloak_issuer: "{{ keycloak_public_url }}/realms/{{ keycloak_realm }}"
         keycloak_issuer_internal: >-
           {{ 'http://' + keycloak_service + '.' + keycloak_namespace + '.svc.cluster.local:8080'
              + keycloak_relative_path + '/realms/' + keycloak_realm }}
@@ -164,6 +168,27 @@
       set_fact:
         nvidia_keycloak_token_url: >-
           {{ nvidia_keycloak_token_url or keycloak_issuer_internal + '/protocol/openid-connect/token' }}
+      tags: always
+
+    - name: Converge the Clients in the Shared Keycloak
+      include_tasks:
+        file: tasks/keycloak-clients.yml
+        apply:
+          tags: always
+      tags: always
+
+    - name: Read This Use Case's Databases in the Shared PostgreSQL
+      include_tasks:
+        file: tasks/shared-postgres.yml
+        apply:
+          tags: always
+      tags: always
+
+    - name: Read This Use Case's Bucket in the Shared Object Store
+      include_tasks:
+        file: tasks/shared-object-store.yml
+        apply:
+          tags: always
       tags: always
 
     - name: Resolve Secrets
@@ -197,7 +222,7 @@
           - "Domain: {{ cluster_url }}"
           - "Deployment Sequence:"
           - "  1. Build container images"
-          - "  2. Deploy Data Prep (MinIO, PostgreSQL, Redis, Backend, Celery)"
+          - "  2. Deploy Data Prep (Redis, Backend, Celery; database and bucket on the platform)"
           - "  3. Deploy Fine-Tuning Engine (PostgreSQL, engine service){{ '' if finetune_engine_enabled | bool else ' [skipped]' }}"
           - "  4. Deploy Fine-Tuning API (PostgreSQL, API service)"
           - "  5. Deploy Fine-Tuning UI (Frontend)"
@@ -339,7 +364,7 @@
           stringData:
             LITELLM_MASTER_KEY: "{{ litellm_master_key }}"
       no_log: true
-      tags: [embedding, api]
+      tags: api
 
     # Earlier versions also put it where the models run, for their
     # registration Jobs; nothing there needs it now.
@@ -350,15 +375,15 @@
         kind: Secret
         name: "{{ finetune_gateway_master_key_secret }}"
         namespace: "{{ finetune_inference_namespace }}"
-      tags: [embedding, api]
+      tags: api
 
     # Before the embedding model and the API, which both serve with it.
     - name: Prepare Model Serving
       include_tasks:
         file: deploy-serving.yml
         apply:
-          tags: [embedding, api]
-      tags: [embedding, api]
+          tags: api
+      tags: api
 
     # Before the routes, which sign people in with its client.
     - name: Configure the Clients in the Shared Keycloak
@@ -443,9 +468,9 @@
           - "FineTuning-as-a-Service Deployment Complete!"
           - "=============================================="
           - "Access URLs:"
-          - "  UI:      https://{{ cluster_url }}{{ finetune_ui_base_path }}"
-          - "  API:     https://{{ cluster_url }}{{ finetune_url_prefix }}/api/docs"
-          - "  DataPrep: https://{{ cluster_url }}{{ finetune_url_prefix }}/dataprep/docs"
+          - "  UI:      https://{{ finetune_host }}{{ finetune_ui_base_path }}"
+          - "  API:     https://{{ finetune_host }}{{ finetune_url_prefix }}/api/docs"
+          - "  DataPrep: https://{{ finetune_host }}{{ finetune_url_prefix }}/dataprep/docs"
           - ""
           - "Sign-in: realm {{ keycloak_realm }}; groups {{ finetune_allowed_groups | join(', ') }}"
           - "=============================================="

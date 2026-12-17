@@ -40,13 +40,13 @@ export function usePrepareDataMutation(
   options?: UseMutationOptions<PrepareDataResponse, DataPrepApiServiceError, string[]>
 ) {
   return useMutation({
+    ...options,
     mutationFn: (fileIds: string[]) => dataPrepApi.prepareData(fileIds),
     onSuccess: (...args) => {
       // Invalidate jobs list to show new jobs
       invalidateQueries.dataPrep.jobs.all();
       options?.onSuccess?.(...args);
     },
-    ...options,
   });
 }
 
@@ -77,13 +77,13 @@ export function usePrepareMultipleFilesMutation(
   options?: UseMutationOptions<string[], DataPrepApiServiceError, string[]>
 ) {
   return useMutation({
+    ...options,
     mutationFn: (fileIds: string[]) => dataPrepApi.prepareMultipleFiles(fileIds),
     onSuccess: (...args) => {
       // Invalidate jobs list to show new jobs
       invalidateQueries.dataPrep.jobs.all();
       options?.onSuccess?.(...args);
     },
-    ...options,
   });
 }
 
@@ -95,12 +95,12 @@ export function useCancelDataPrepJobMutation(
   options?: UseMutationOptions<JobStatusResponse, DataPrepApiServiceError, string>
 ) {
   return useMutation({
+    ...options,
     mutationFn: (jobId: string) => dataPrepApi.cancelJob(jobId),
     onSuccess: (...args) => {
       invalidateQueries.dataPrep.jobs.all();
       options?.onSuccess?.(...args);
     },
-    ...options,
   });
 }
 

@@ -3,9 +3,13 @@
 {{- $s := .Values.sso }}
 {{- $oidc := printf "%s/protocol/openid-connect" (required "sso.issuerInternal is required" $s.issuerInternal) }}
 {{- $ui := printf "https://%s%s" .Values.host .Values.ui.basePath }}
-# Same shape as Toolkit Manager's gateway SSO (roles/gateway route_sso):
+# Same shape as Toolkit Manager's gateway SSO (roles/gateway route_sso.yaml):
 # a route-level policy replaces the Gateway-wide JWT check with an OIDC login
-# against the platform realm, so one sign-in covers every platform UI.
+# against the platform realm, so one sign-in covers every platform UI. It is
+# kept here rather than created with that helper for one reason: the helper
+# cannot pass a claim to the backends, and Data Prep, the engine and the UI
+# take the user from X-Forwarded-User, which Envoy must write from the verified
+# token (claimToHeaders) so that a forged one is replaced.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -31,16 +35,21 @@ spec:
     # The UI's sign-out already goes here.
     logoutPath: "{{ .Values.ui.basePath }}/logout"
     refreshToken: true
+    csrfTokenTTL: {{ $s.loginTTL }}
     cookieNames:
-      idToken: finetuning-as-a-service-id
-      accessToken: finetuning-as-a-service-at
-    # The UI's background calls get a 401 when the session has ended, rather
-    # than a redirect to Keycloak that fetch() cannot follow.
+      idToken: finetuning-as-a-service-id  # checkov:skip=CKV_SECRET_6: cookie name, not a token
+      accessToken: finetuning-as-a-service-at  # checkov:skip=CKV_SECRET_6: cookie name, not a token
+    # Not sent on cross-site POSTs or subrequests (CSRF).
+    cookieConfig:
+      sameSite: Lax
+    # Only page loads go to the login page; the UI's own requests (fetch,
+    # assets, WebSocket) get a 401 when the session has ended, rather than a
+    # redirect to Keycloak they cannot follow.
     denyRedirect:
       headers:
         - name: Sec-Fetch-Mode
-          type: Exact
-          value: cors
+          type: RegularExpression
+          value: "cors|same-origin|no-cors|websocket"
   jwt:
     providers:
       - name: sso
@@ -66,23 +75,9 @@ spec:
                 valueType: StringArray
                 values: {{ $s.allowedGroups | toJson }}
 ---
-{{- range list "jobs" "public" }}
-# No sign-in here (see route.yaml); without a policy of its own the route would
-# get the Gateway-wide JWT check.
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: SecurityPolicy
-metadata:
-  name: finetuning-as-a-service-{{ . }}-no-sso
-  namespace: {{ $.Release.Namespace }}
-  labels:
-    {{- include "routes.labels" $ | nindent 4 }}
-spec:
-  targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: HTTPRoute
-      name: finetuning-as-a-service-{{ . }}
----
-{{- end }}
+{{- /* The jobs and public routes have no sign-in (see route.yaml). They are
+       exempted from the Gateway-wide JWT check by Toolkit Manager's gateway
+       role (route_auth_exempt.yaml), from playbooks/deploy-routes.yml. */}}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
 metadata:

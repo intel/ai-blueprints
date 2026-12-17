@@ -107,12 +107,17 @@ async function apiRequest<T>(
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
 
-      // Handle nested error format: { error: { message, code, type } }
-      const errorObj = (errorData as { error?: { message?: string; code?: string; type?: string } }).error;
+      // Handle nested error formats: { error: { message, code, type } }, and the
+      // same object wrapped by FastAPI's HTTPException as { detail: { error } }.
+      type ErrorObj = { message?: string; code?: string; type?: string };
+      const detail = (errorData as { detail?: unknown }).detail;
+      const errorObj =
+        (errorData as { error?: ErrorObj }).error ||
+        (detail && typeof detail === 'object' ? (detail as { error?: ErrorObj }).error : undefined);
 
       const errorMessage =
         errorObj?.message ||
-        (errorData as { detail?: string; message?: string }).detail ||
+        (typeof detail === 'string' ? detail : undefined) ||
         (errorData as { message?: string }).message ||
         `HTTP ${response.status}: ${response.statusText}`;
 

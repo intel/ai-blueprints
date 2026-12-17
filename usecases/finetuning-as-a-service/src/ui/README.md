@@ -94,16 +94,18 @@ npm start
 ### Building the Docker Image
 
 ```bash
-# Build the Docker image
-docker build -t finetuning-ui .
+# Build the Docker image. NEXT_PUBLIC_* values are compiled into the browser
+# bundle by `npm run build`, so they must be build arguments (setting them on
+# `docker run` has no effect). Use URLs the browser can reach.
+docker build -t finetuning-ui \
+  --build-arg NEXT_PUBLIC_AUTH_URL=https://your-auth-service \
+  --build-arg NEXT_PUBLIC_FILES_BASE_URL=https://your-files-service \
+  --build-arg NEXT_PUBLIC_DATAPREP_BASE_URL=https://your-dataprep-service \
+  --build-arg NEXT_PUBLIC_FINETUNING_API_URL=https://your-finetuning-service \
+  .
 
 # Run the container
-docker run -p 3000:3000 \
-  -e NEXT_PUBLIC_AUTH_URL=http://your-auth-service \
-  -e NEXT_PUBLIC_FILES_BASE_URL=http://your-files-service \
-  -e NEXT_PUBLIC_DATAPREP_BASE_URL=http://your-dataprep-service \
-  -e NEXT_PUBLIC_FINETUNING_API_URL=http://your-finetuning-service \
-  finetuning-ui
+docker run -p 3000:3000 finetuning-ui
 ```
 
 ### Docker Compose Example
@@ -112,14 +114,17 @@ docker run -p 3000:3000 \
 version: '3.8'
 services:
   finetuning-ui:
-    build: .
+    build:
+      context: .
+      # Baked into the browser bundle at build time; must be reachable from
+      # the browser (published host ports), not Compose service names.
+      args:
+        NEXT_PUBLIC_AUTH_URL: http://localhost:8001
+        NEXT_PUBLIC_FILES_BASE_URL: http://localhost:8002
+        NEXT_PUBLIC_DATAPREP_BASE_URL: http://localhost:8002
+        NEXT_PUBLIC_FINETUNING_API_URL: http://localhost:8003
     ports:
       - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_AUTH_URL=http://auth-service
-      - NEXT_PUBLIC_FILES_BASE_URL=http://files-service
-      - NEXT_PUBLIC_DATAPREP_BASE_URL=http://dataprep-service
-      - NEXT_PUBLIC_FINETUNING_API_URL=http://finetuning-service
     depends_on:
       - auth-service
       - files-service

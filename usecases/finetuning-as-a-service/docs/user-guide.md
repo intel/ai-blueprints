@@ -4,7 +4,7 @@ This guide is for people who use the portal: you bring data, train a model on
 it, and serve the result. Installing the service is covered in
 [deployment.md](deployment.md).
 
-The portal is at `https://<cluster host>/finetuning-as-a-service/ui`. You sign
+The portal is at `https://finetuning-as-a-service.<base domain>/finetuning-as-a-service/ui` (your administrator has the exact address, and it is on the platform's Headlamp home page). You sign
 in with your platform account; ask your administrator for the host name and to
 add you to the `finetuning-users` group.
 
@@ -147,14 +147,14 @@ Call it like any other model through LiteLLM, with a LiteLLM key from your
 administrator:
 
 ```bash
-curl https://litellm.<cluster host>/v1/chat/completions \
+curl https://litellm.<base domain>/v1/chat/completions \
   -H "Authorization: Bearer <your LiteLLM key>" \
   -H 'Content-Type: application/json' \
   -d '{"model": "<your model or router name>",
        "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-The LiteLLM admin UI (`https://litellm.<cluster host>/ui`) has a playground,
+The LiteLLM admin UI (`https://litellm.<base domain>/ui`) has a playground,
 and its *Logs* page lists each completed request with the model that answered
 it, which for a router is the model it chose.
 

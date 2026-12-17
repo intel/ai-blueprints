@@ -93,4 +93,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
 # One worker per pod, and only one: the engine holds in-memory state for every
 # job it is driving (progress records, cancellation flags, the GPU slot pool), and
 # a second worker process would be a second, invisible view of the same cluster.
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

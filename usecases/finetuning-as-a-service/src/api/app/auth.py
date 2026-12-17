@@ -25,7 +25,7 @@ def _anonymous_identity(username: str = DEFAULT_USER) -> Dict[str, Any]:
         "user_id": username,
         "email": f"{username}@local",
         "username": username,
-        "token": "",
+        "token": "",  # nosec B105 - no token: an identity taken from the gateway header
         "roles": [],
         "client_roles": {},
     }

@@ -747,6 +747,21 @@ async def deploy_fine_tuned_model(
             job_row["model"], job_row["created_at"], job_row.get("suffix")
         )
 
+        # Gateway names are shared: refuse a name already registered for another
+        # endpoint (a platform model or another job's model) before deploying.
+        # Registration refuses it too; this just says so up front.
+        try:
+            taken = await gateway_client.name_taken(served_model_name, ks.service_url(name, namespace))
+        except GatewayError as exc:
+            logger.warning(f"Could not check the gateway for {served_model_name}: {exc.message}")
+            taken = False
+        if taken:
+            raise ConflictError(
+                f"The model name {served_model_name!r} is already used by another model on the "
+                f"gateway. Submit the job again with a different model name.",
+                code="model_name_taken"
+            )
+
         # Published by the deploy; without it there is nothing to say what to
         # run, so say what is missing rather than failing later in KServe.
         try:
@@ -994,14 +1009,19 @@ async def undeploy_fine_tuned_model(
         try:
             from .semantic_routes import remove_route_for_model
 
-            if await remove_route_for_model(served_model_name):
+            # A route for a same-named model served elsewhere is not ours to remove.
+            if not await gateway_client.name_taken(
+                served_model_name, ks.service_url(name, namespace)
+            ) and await remove_route_for_model(served_model_name):
                 logger.info("Removed the semantic route for an undeployed model", extra={"job_id": job_id})
         except Exception as exc:
             logger.warning(f"Could not remove the semantic route for {job_id}: {exc}")
 
         # Out of the gateway first, so nothing is sent to a model that is going.
         try:
-            await gateway_client.deregister_model(served_model_name)
+            await gateway_client.deregister_model(
+                served_model_name, api_base=ks.service_url(name, namespace)
+            )
         except GatewayError as exc:
             raise ServiceUnavailableError(
                 f"Could not remove the model from the LiteLLM gateway ({exc.message}); it is still "

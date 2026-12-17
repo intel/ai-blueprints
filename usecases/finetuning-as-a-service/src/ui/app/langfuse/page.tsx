@@ -388,7 +388,7 @@ const LangfusePage: React.FC = () => {
         });
         setScoreOptions(resp.scores);
         setQueues(resp.queues);
-        setAnnotationsWarning(null);
+        setAnnotationsWarning(resp.scores_available === false ? resp.scores_note ?? null : null);
 
         // Drop a selection this project doesn't have.
         const score: string | undefined = form.getFieldValue('score_name');
@@ -532,6 +532,9 @@ const LangfusePage: React.FC = () => {
         capped: !!resp.capped,
         lastAction: 'preview',
       });
+      if (resp.warning) {
+        notify.warning({ message: 'Some traces have no conversation', description: resp.warning });
+      }
       if (resp.capped) {
         notify.warning({
           message: `Stopped at Max traces (${resp.cap ?? values.max_traces}).`,
@@ -597,6 +600,9 @@ const LangfusePage: React.FC = () => {
             'The dataset stops there and there are probably more traces. Raise ' +
             'Max traces and generate again to include them.',
         });
+      }
+      if (resp.warning) {
+        notify.warning({ message: 'Some traces have no conversation', description: resp.warning });
       }
       setPreviewRows([]);
     } catch (e: unknown) {

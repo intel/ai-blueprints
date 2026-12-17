@@ -191,7 +191,14 @@ export const dataPrepApi = {
             onUpdate(status);
           }
 
-          if (status.status === DataPrepStatus.SUCCESS || status.status === DataPrepStatus.FAILURE) {
+          // Cancelled jobs are finished too; Celery reports a revoked task as REVOKED.
+          const finished: string[] = [
+            DataPrepStatus.SUCCESS,
+            DataPrepStatus.FAILURE,
+            DataPrepStatus.CANCELLED,
+            'REVOKED',
+          ];
+          if (finished.includes(status.status)) {
             resolve(status);
             return;
           }

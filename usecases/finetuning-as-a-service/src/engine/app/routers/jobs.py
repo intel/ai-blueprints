@@ -207,8 +207,8 @@ async def background_training_task(job_id: int, request: TrainingRequest, bearer
             _mark_cancelled(job)
             try:
                 await db.commit()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(f"Job {job_id}: could not record the cancellation: {exc}")
             raise  # Re-raise so asyncio marks the task as cancelled
         except Exception as e:
             logger.error(f"Job {job_id} failed: {e}", exc_info=True)

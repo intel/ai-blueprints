@@ -512,7 +512,7 @@ async def create_fine_tuning_job(
             "suffix": job_request.suffix
         }
 
-    except (InvalidRequestError, ResourceNotFoundError):
+    except (HTTPException, InvalidRequestError, ResourceNotFoundError):
         raise
     except Exception as e:
         logger.error(f"Job creation failed: {e}", exc_info=True)
@@ -546,6 +546,10 @@ async def list_fine_tuning_jobs(
             }
         )
 
+        limit = max(1, min(limit, 100))
+        # Keyset pagination: `after` is the id of the last job of the previous
+        # page; id breaks ties between jobs created in the same second. One
+        # extra row is fetched to tell whether another page exists.
         rows = await db_manager.fetch_all("""
             SELECT id, model, training_file, validation_file, hyperparameters,
                    status, created_at, updated_at, started_at, finished_at, fine_tuned_model,
@@ -554,8 +558,13 @@ async def list_fine_tuning_jobs(
                    num_train_epochs, training_loss, elapsed_seconds
             FROM fine_tuning_jobs
             WHERE user_id = $1
-            ORDER BY created_at DESC LIMIT $2
-        """, user_id, limit, timeout=30)
+              AND ($2::varchar IS NULL OR (created_at, id) < (
+                    SELECT c.created_at, c.id FROM fine_tuning_jobs c
+                    WHERE c.id = $2 AND c.user_id = $1))
+            ORDER BY created_at DESC, id DESC LIMIT $3
+        """, user_id, after, limit + 1, timeout=30)
+        has_more = len(rows) > limit
+        rows = rows[:limit]
 
         # Use field-level authorization from schema
         jobs = []
@@ -570,7 +579,7 @@ async def list_fine_tuning_jobs(
         return {
             "object": "list",
             "data": jobs,
-            "has_more": False
+            "has_more": has_more
         }
     except Exception as e:
         logger.error(

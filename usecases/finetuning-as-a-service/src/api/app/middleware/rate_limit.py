@@ -15,10 +15,25 @@ from ..config import get_settings
 
 settings = get_settings()
 
+
+def rate_limit_key(request: Request) -> str:
+    """
+    One bucket per signed-in user. Requests reach this service through the
+    gateway, so the peer address is shared by all users. The gateway sets
+    `X-Forwarded-User` and replaces any value a client sent; requests without
+    it fall back to the peer address.
+    """
+    user = (request.headers.get("x-forwarded-user") or "").strip()
+    if user:
+        return f"user:{user}"
+    return get_remote_address(request)
+
+
 # Rate limiter instance with configurable default
 limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=[f"{settings.rate_limit.default}/minute"]
+    key_func=rate_limit_key,
+    default_limits=[f"{settings.rate_limit.default}/minute"],
+    enabled=settings.rate_limit.enabled,
 )
 
 

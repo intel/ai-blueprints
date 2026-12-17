@@ -14,59 +14,212 @@ has already installed the `inference` layer (Intel® Inference Toolkit).
 
 ## 1. Check the platform
 
-Install the `inference` layer with Toolkit Manager and LiteLLM
-turned on, by setting this in `env/<name>/config.inference.yaml` before
-`./toolkit_manager.sh install inference --env <name>` (the `agent-toolkit`
-layer is not needed). The shared `platform` realm people sign in with came with
-[intel/enterprise-ai-solutions#61](https://github.com/intel/enterprise-ai-solutions/pull/61)
-and [intel/enterprise-inference#39](https://github.com/intel/enterprise-inference/pull/39),
-merged after Toolkit Manager release-1.2 (Inference Toolkit release-1.1);
-install from `main` until the next release. Older checkouts call the
-installer `./es_auto_installer.sh`; it takes the same commands. For training
-on this cluster, it needs GPU nodes with the NVIDIA GPU Operator installed.
+FineTuning-as-a-Service runs on what Toolkit Manager installs, as it is. It
+installs no platform component and changes none. A few settings it needs are
+not Toolkit Manager's defaults, so the operator sets them in the Toolkit Manager
+environment (`env/<name>/` in its checkout), at platform install time or later
+with the component installs below.
+
+### Platform settings this blueprint needs
+
+| Needed for | Toolkit Manager setting | File in `env/<name>/` | Default |
+|---|---|---|---|
+| LiteLLM: semantic router, model registration, Q&A generation | `auth_type: "litellm_vkey"`, or `litellm_enabled: true` | `config.inference.yaml` | off |
+| Langfuse: trace import | `langfuse_enabled: true` (comes with LiteLLM) | `config.inference.yaml` | on with LiteLLM |
+| LiteLLM admits the API and Data Prep | `finetuning-api` and `dataprep` in `litellm_allowed_namespaces` | `config.inference.yaml`, or `config.agent-toolkit.yaml` when that layer is installed (its list replaces the inference one) | not listed |
+| Sign-in: Keycloak, realm `platform` | `keycloak_enabled: true` | `global_config.yaml` | on |
+| Databases: three in the shared PostgreSQL | three entries in `postgresql_databases` | `global_config.yaml` | not listed |
+| Datasets and trained adapters: an S3 user and bucket in the shared object store | one entry in `object_store_consumers` | `global_config.yaml` | not listed |
+| A registry the image builds push to | `kubernetes_registry_enabled: true` (read only when Toolkit Manager creates the cluster), or `finetune_registry` in `finetune-config.cfg` | `global_config.yaml` | off |
+| GPUs in this cluster (local training) | the NVIDIA GPU Operator, installed only with `rack_scale_enabled: true` and NVIDIA GPUs; otherwise train on a separate GPU cluster ([2b](#2b-separate-gpu-cluster)) | `global_config.yaml` | off |
+| Model store for served models, on a multi-node cluster | a `ReadWriteMany` storage class (every deployed model mounts the one store). The deploy picks `ReadWriteMany`, or `ReadWriteOnce` on `local-path`, like the platform's own model store; `finetune_model_store_access_mode` overrides it | `finetune-config.cfg` (`finetune_model_store_class`) | default class |
+| A chat model for Q&A generation | `./model-manager deploy <model>` (or `llm_services_autodeploy_models`) | — | none |
+| The semantic router's embedding model | nothing: the deploy runs `./model-manager deploy bge-base-en` when it is not served (or list it in `llm_services_autodeploy_models`) | `config.inference.yaml` | not deployed |
+| Gated base models | `HF_TOKEN` when running `./model-manager deploy` (Secret `llm-inference/hf-token`) | — | none |
+| *Optional:* importing LiteLLM traffic from Langfuse as training data | a one-line change in the Toolkit Manager checkout, not a setting: see [Langfuse trace import: LiteLLM message logging](#langfuse-trace-import-litellm-message-logging) | `ext/*/roles/litellm/tasks/install.yaml` | messages redacted |
+
+Either routing mode works, and the default TLS mode (`selfsigned`) is fine.
+`litellm_route_timeout` (default 600 s) already covers long uploads.
+
+**`config.inference.yaml`** (with the `agent-toolkit` layer, put
+`litellm_allowed_namespaces` in `config.agent-toolkit.yaml` instead, keeping
+the entries it already has):
 
 ```yaml
-auth_type: "litellm_vkey"     # Keycloak is always deployed; this adds LiteLLM + Langfuse
+auth_type: "litellm_vkey"          # LiteLLM and Langfuse (or litellm_enabled: true)
 
-# Who may call LiteLLM in-cluster (Istio policy litellm-ingress). The first two
-# are the platform's defaults; the API registers models and routers through it,
-# Data Prep generates Q&A through it.
+# Who may call LiteLLM in-cluster (Istio policy litellm-ingress): the
+# platform's own entries, plus this use case's API and Data Prep.
 litellm_allowed_namespaces:
   - envoy-gateway-system
   - litellm
+  - model-manager
   - finetuning-api
   - dataprep
 ```
 
-On an installed platform, add the two entries and re-run
-`./toolkit_manager.sh install litellm --env <name>`; the deploy stops with a
-message if they are missing.
+**`global_config.yaml`**: this use case's databases and S3 user.
+
+Toolkit Manager has no setting for extra entries, so each list is written out
+whole: copy the default entries from `roles/postgresql/defaults/main.yaml` and
+`roles/object_store/defaults/main.yaml` of **your** checkout (shown here from
+Toolkit Manager `main` of 26 November 2026), then add this use case's. After a
+Toolkit Manager upgrade, compare them again: a default entry left out is a
+platform service without its database or bucket.
+
+```yaml
+postgresql_databases:
+  # Toolkit Manager's own entries (copied from roles/postgresql/defaults/main.yaml)
+  - name: keycloak
+    user: keycloak
+  - name: litellm
+    user: litellm
+    enabled: "{{ auth_type | default('jwt') == 'litellm_vkey' or litellm_enabled | default(false) | bool }}"
+  - name: langfuse
+    user: langfuse
+    enabled: "{{ (auth_type | default('jwt') == 'litellm_vkey' or litellm_enabled | default(false) | bool) and langfuse_enabled | default(true) | bool }}"
+  # FineTuning-as-a-Service: each gets Secret <name>-db-secret in its namespace
+  - {name: finetuning-dataprep, user: finetuning-dataprep, target_namespace: dataprep}
+  - {name: finetuning-api, user: finetuning-api, target_namespace: finetuning-api}
+  - {name: finetuning-engine, user: finetuning-engine, target_namespace: finetuning-engine}
+
+object_store_consumers:
+  # Toolkit Manager's own entries (copied from roles/object_store/defaults/main.yaml)
+  - name: loki
+    access_key: "{{ object_store_loki_access_key }}"
+    secret_key: "{{ object_store_loki_secret_key }}"
+    buckets: "{{ object_store_loki_buckets }}"
+  - name: tempo
+    access_key: "{{ object_store_tempo_access_key }}"
+    secret_key: "{{ object_store_tempo_secret_key }}"
+    buckets: "{{ object_store_tempo_buckets }}"
+  - name: langfuse
+    access_key: "{{ object_store_langfuse_access_key }}"
+    secret_key: "{{ object_store_langfuse_secret_key }}"
+    buckets: "{{ object_store_langfuse_buckets }}"
+  # FineTuning-as-a-Service. Choose the secret key once (e.g. openssl rand -hex 24)
+  # and put the same value in finetune-config.cfg as finetune_object_store_secret_key:
+  # the platform's credentials Secret lists only its own consumers.
+  - name: finetuning
+    access_key: finetuning
+    secret_key: "<your secret key>"
+    buckets: [finetuning-dataprep]
+```
+
+Then apply them, from the Toolkit Manager checkout:
+
+```bash
+./toolkit_manager.sh install litellm --env <name>      # LiteLLM settings
+./toolkit_manager.sh install postgresql --env <name>   # the three databases
+./toolkit_manager.sh install seaweedfs --env <name>    # the S3 user and bucket (rolls the shared store)
+TKM_ENV=<name> ./model-manager deploy <chat model>     # if no chat model is served yet
+```
+
+On a new platform, set them before `./toolkit_manager.sh install inference`
+instead. Older checkouts call the installer `./es_auto_installer.sh`; it takes
+the same commands. With `enforce_pss: true` (the default), the PostgreSQL
+install labels `dataprep`, `finetuning-api` and `finetuning-engine` Pod
+Security `restricted`; every pod this use case runs there meets it.
+
+The deploy checks each of these and stops with a message naming the setting
+when one is missing.
 
 Then, from the machine you will deploy from:
 
 ```bash
-kubectl -n envoy-gateway-system get gateway eg-gateway   # the cluster host (https-apex listener)
+kubectl -n envoy-gateway-system get gateway eg-gateway   # the base domain (https-apex listener)
 kubectl -n keycloak get statefulset keycloak             # Keycloak
 kubectl -n keycloak get keycloakrealmimport platform-realm  # the platform realm (#61)
 kubectl get crd llminferenceservices.serving.kserve.io   # KServe, which serves the models
 kubectl -n litellm get deploy litellm                    # LiteLLM
 kubectl -n langfuse get deploy langfuse-web              # Langfuse
+kubectl -n dataprep get secret finetuning-dataprep-db-secret             # the three databases
+kubectl -n finetuning-api get secret finetuning-api-db-secret
+kubectl -n finetuning-engine get secret finetuning-engine-db-secret
+kubectl -n monitoring get secret object-store-credentials                # the object store
 kubectl get storageclass local-path
 kubectl -n kube-system get svc registry                  # in-cluster registry
 ```
 
-FineTuning-as-a-Service needs no model of its own to install: its embedding
-model is deployed by the run. Base models for training are pulled by the GPU
+FineTuning-as-a-Service needs no model of its own to install. The semantic
+router's embedding model is the platform's catalog model `bge-base-en`: the run
+uses it when it is served already, and otherwise deploys it with `model-manager`
+from the Toolkit Manager checkout (`toolkit_manager_dir`, default
+`~/toolkit-manager`, and `toolkit_manager_env` in `finetune-config.cfg`). Base models for training are pulled by the GPU
 cluster, and for serving into the model store (`finetuning-model-store`,
-200 GiB by default) the first time each is deployed.
+200 GiB by default) the first time each is deployed. Models are served on the
+inference toolkit catalog's default vLLM CPU runtime (`vllm-openai-cpu`
+0.28.0).
 
 If the registry is missing, set `finetune_registry` to a registry the cluster
 can pull from and that the in-cluster BuildKit jobs can push to.
 
-Keep the gateway in its default **subdomain** routing mode. In path mode
-(`routing_mode: path`) the apex listener admits only namespaces with registered
-path grants, which this use case does not register yet; the deploy stops with a
-message if it finds path mode.
+Either routing mode works: the deploy publishes the use case with Toolkit
+Manager's gateway role, on `finetuning-as-a-service.<base domain>` in the
+default subdomain mode, or under `/finetuning-as-a-service` on the apex host in
+path mode (not tested yet). Below, `<host>` is that host.
+
+### Langfuse trace import: LiteLLM message logging
+
+*Optional. Everything else works without it.*
+
+The platform's LiteLLM sends every request to Langfuse, but with the prompts
+and replies replaced by `redacted-by-litellm` (`turn_off_message_logging: true`,
+added to Toolkit Manager's inference layer as hardening). Such traces hold no
+conversation, so the **Import from Langfuse** page skips them and says why.
+Toolkit Manager has no setting for this, so to import LiteLLM traffic, change
+the one line in the Toolkit Manager checkout **before** installing (or
+re-applying) LiteLLM:
+
+```bash
+cd <toolkit-manager checkout>
+f=$(ls ext/*/roles/litellm/tasks/install.yaml)   # ext/enterprise.ai-inference/ on main, ext/inference-toolkit/ on release-2.0
+sed -i 's/turn_off_message_logging: true/turn_off_message_logging: false/' "$f"
+grep -n turn_off_message_logging "$f"            # must show: false
+./toolkit_manager.sh install litellm --env <name>
+```
+
+On a platform where LiteLLM is **already installed**, that install leaves the
+running release alone unless `litellm_reconcile: true` is set in
+`env/<name>/config.inference.yaml` (default `false`). Set it, run the install,
+then set it back (or remove it). The upgrade restarts LiteLLM.
+
+**Then re-apply Langfuse.** The LiteLLM upgrade drops the Langfuse keys that
+the Langfuse install had added to it (`envFrom: langfuse-api-keys`). Without
+them LiteLLM sends its traces to Langfuse's public cloud
+(`https://cloud.langfuse.com`, refused there with 401) instead of the
+platform's Langfuse, and with message logging on, those requests carry the
+prompts. Re-running the Langfuse install puts the keys back:
+
+```bash
+./toolkit_manager.sh install langfuse --env <name>
+```
+
+Check all three:
+
+```bash
+kubectl -n litellm get configmap litellm-config -o yaml | grep turn_off_message_logging   # false
+kubectl -n litellm get deploy litellm -o jsonpath='{.spec.template.spec.containers[0].envFrom}'; echo   # lists langfuse-api-keys
+kubectl -n litellm logs deploy/litellm --since=10m | grep -c cloud.langfuse.com   # 0
+```
+
+Before you do it:
+
+- **Privacy.** It records the prompts and replies of *all* traffic through
+  LiteLLM in Langfuse, not only this use case's. It undoes part of the
+  platform's hardening ([intel/enterprise-inference#77](https://github.com/intel/enterprise-inference/pull/77)),
+  so it is the operator's decision.
+- **Upgrades.** Toolkit Manager never resets an existing checkout on install,
+  so the change stays. `./toolkit_manager.sh init <layer> --upgrade` moves the
+  checkout to a newer revision: make the change again after every upgrade, and
+  check it with the `grep` above.
+- Applications that send their own traces to Langfuse (with its SDK) are not
+  affected: their traces import without this change.
+
+This use case reads Langfuse version 4 (events-only mode) through
+`/api/public/v2/observations`. That version serves no score list, so the
+import page's score filter is unavailable there; the annotation-queue filter
+works.
 
 ### What the platform must get right
 
@@ -76,7 +229,7 @@ platform's to change:
 
 | Setting | Why it matters | Check |
 |---|---|---|
-| A request timeout on LiteLLM's route | A `BackendTrafficPolicy` attached to the `litellm` HTTPRoute *replaces* the gateway-wide one rather than merging with it. Without its own `timeout.http.requestTimeout`, the route falls back to Envoy's 15 s default and every chat reply longer than that is cut off. | `kubectl -n litellm get backendtrafficpolicy -o yaml \| grep -A2 timeout` |
+| A request timeout on LiteLLM's route | Toolkit Manager sets it from `litellm_route_timeout` (default 600 s). A shorter one cuts off long chat replies. | `kubectl -n litellm get backendtrafficpolicy -o yaml \| grep -A2 timeout` |
 | Langfuse's ClickHouse memory | When ClickHouse is OOM-killed, every trace query fails and the *Import from Langfuse* page answers 502 ("Langfuse is failing"). | `kubectl -n langfuse get pods` shows no restarts |
 | LiteLLM replicas | Applying a semantic route restarts LiteLLM (see [implementation](implementation.md#semantic-routing)); with one replica the gateway is down for every client for 1–2 minutes. | `kubectl -n litellm get deploy litellm` |
 
@@ -178,7 +331,7 @@ Files API through the ingress. The GPU cluster's administrator prepares:
    Hugging Face cache, so later runs skip the base-model download.
 4. **Network, in both directions:**
    - The training pod fetches its dataset from, and uploads the model to, this
-     cluster's Files API at `https://<cluster host>/finetuning-as-a-service/v1/files`.
+     cluster's Files API at `https://<host>/finetuning-as-a-service/v1/files`.
      Those requests carry no browser session. The pod presents a per-job token
      the Fine-Tuning API signed for the job's owner, good only for that job's
      files and its model upload; nothing about its address needs configuring.
@@ -188,15 +341,15 @@ Files API through the ingress. The GPU cluster's administrator prepares:
      address, and it changes if the node is rebuilt.
    - GPU nodes usually reach Hugging Face through a proxy:
      `finetune_train_https_proxy`, and `finetune_train_no_proxy` **must** list
-     the cluster host and `finetune_files_api_ip` by name and address. A CIDR
+     `<host>` and `finetune_files_api_ip` by name and address. A CIDR
      alone does not cover the host name the pod connects to.
    - Test from a pod on a GPU node, with the host name rather than the bare
      address: the gateway picks its certificate by name (SNI) and drops a TLS
      connection that names none, which looks like a firewall but is not.
 
      ```bash
-     curl -k --noproxy '*' --resolve <cluster host>:443:<finetune_files_api_ip> \
-       https://<cluster host>/finetuning-as-a-service/dataprep/health      # {"status":"healthy"}
+     curl -k --noproxy '*' --resolve <host>:443:<finetune_files_api_ip> \
+       https://<host>/finetuning-as-a-service/dataprep/health      # {"status":"healthy"}
      ```
    - The training image is pinned by digest (`finetune_engine_train_image`,
      about 14 GB). Pre-pull it on the GPU nodes, or the first job spends its
@@ -212,15 +365,12 @@ cd usecases/finetuning-as-a-service
 cp finetune-config.cfg.example finetune-config.cfg
 ```
 
-Fill in the training block (step 2) if it applies. Every
-other key can stay as shipped. Keep values quoted: an unquoted empty value
+Set `finetune_object_store_secret_key` to the secret key you chose for the
+`finetuning` entry of `object_store_consumers` (step 1), and fill in the
+training block (step 2) if it applies. Set `toolkit_manager_dir` and
+`toolkit_manager_env` when the checkout is not `~/toolkit-manager` or has more
+than one environment. Every other key can stay as shipped. Keep values quoted: an unquoted empty value
 becomes YAML null.
-
-To use an external identity provider instead of the shared Keycloak, set
-`keycloak_enabled: false`, `oidc_discovery` to the provider's in-cluster-reachable
-`.well-known` URL, and `oidc_client_id` / `oidc_client_secret` to a confidential
-client with the standard flow and redirect URI
-`https://<cluster host>/finetuning-as-a-service/ui/*`.
 
 ## 4. Deploy
 
@@ -239,11 +389,11 @@ The run, in order:
 3. Builds the five images in-cluster with BuildKit.
 4. Publishes the serving profile and creates the model store in
    `finetuning-models`.
-5. Reconciles its two clients and the group `finetuning-users` in the
+5. Converges its two clients (with Toolkit Manager's Keycloak helper) and the group `finetuning-users` in the
    `platform` realm of the shared Keycloak that Toolkit Manager
    installed. The run stops if that Keycloak or the realm is missing; it never
    installs either.
-6. Deploys Data Prep, the embedding model (a KServe `LLMInferenceService`), the
+6. Deploys Data Prep, the embedding model (with `model-manager`, when needed), the
    engine, the API and the UI.
 7. Publishes its routes on the platform gateway, with the sign-in policy, and
    checks that an unsigned-in browser is sent to the `platform` realm.
@@ -259,8 +409,8 @@ same script.
 ## 5. Verify
 
 ```bash
-H=$(kubectl -n envoy-gateway-system get gateway eg-gateway \
-  -o 'jsonpath={.spec.listeners[?(@.name=="https-apex")].hostname}')
+H=finetuning-as-a-service.$(kubectl -n envoy-gateway-system get gateway eg-gateway \
+  -o 'jsonpath={.spec.listeners[?(@.name=="https-apex")].hostname}')   # path mode: drop the prefix
 
 # Unauthenticated: the UI redirects to the login, the APIs refuse.
 curl -sk -o /dev/null -w '%{http_code}\n' --noproxy '*' "https://$H/finetuning-as-a-service/ui"        # 302
@@ -273,13 +423,13 @@ kubectl -n finetuning-api exec deploy/finetuning-service -- \
 # The routes and their sign-in policy are accepted by the gateway.
 kubectl -n finetuning-api get httproute,securitypolicy
 
-# The serving profile is published, and the embedding model is Ready (the API
-# then registers it with LiteLLM).
+# The serving profile is published, and the embedding model is Ready
+# (model-manager registers it with LiteLLM).
 kubectl -n finetuning-models get configmap finetuning-serving
-kubectl -n finetuning-models get llminferenceservice
+kubectl -n llm-inference get llminferenceservice bge-base-en
 ```
 
-Then sign in at `https://<cluster host>/finetuning-as-a-service/ui`, upload a small JSONL
+Then sign in at `https://<host>/finetuning-as-a-service/ui`, upload a small JSONL
 dataset (`{"messages":[{"role":"user",...},{"role":"assistant",...}]}` per
 line), start a job on a small base model, and deploy the result. The job page
 shows each phase (downloading, preparing, training with step counts,
@@ -302,8 +452,9 @@ of this version moves the install over and removes those:
   Jobs, files and models stay with the user name they were created under, so
   use the same user names. The realm `finetuning` is left alone; delete it in
   the Keycloak admin console once nobody needs it.
-- The router's encoder becomes a KServe `LLMInferenceService`, and the old
-  release `vllm-bge-embedding` and its volume are removed.
+- The router's encoder is now the platform's `bge-base-en`. Remove the old
+  release `vllm-bge-embedding` and its volume by hand
+  (`helm uninstall vllm-bge-embedding -n finetuning-models --no-hooks`).
 - Models deployed from the UI by the old version are Helm releases; remove them
   with Undeploy before the upgrade, or with `helm uninstall <release> -n
   finetuning-models` after it, and deploy them again.
@@ -315,8 +466,6 @@ labelled `nvidia.com/gpu.present=true` and `finetune_train_kubeconfig` is empty.
 With GPU nodes in this cluster, check `kubectl get nodes -L nvidia.com/gpu.present` and the GPU
 Operator (`kubectl -n gpu-operator get pods`). Otherwise use
 [2b](#2b-separate-gpu-cluster), or set `finetune_engine_enabled: false`.
-
-**The run stops at path routing mode** — see [step 1](#1-check-the-platform).
 
 **The run stops at `Validate Required Configuration`** — one of the engine URL,
 token URL or client id is blank. The shipped values point at the bundled engine

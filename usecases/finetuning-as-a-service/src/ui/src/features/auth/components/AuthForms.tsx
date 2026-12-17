@@ -19,7 +19,6 @@ export const LoginForm: React.FC<AuthFormsProps> = ({ className, onSuccess }) =>
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const router = useRouter();
-  const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
 
   const handleSubmit = async ({ username }: { username: string }) => {
     setError(null);
@@ -27,7 +26,7 @@ export const LoginForm: React.FC<AuthFormsProps> = ({ className, onSuccess }) =>
     try {
       await loginWithCredentials(username);
       onSuccess?.();
-      router.push(basePath || '/');
+      router.push('/');
     } catch (err: any) {
       setError(err?.message || 'Sign-in failed. Please try again.');
     } finally {

@@ -120,33 +120,9 @@
   run_once: true
 
 ###########################################################################
-# Database password: resolved with the other secrets in
-# tasks/resolve-secrets.yml, which reuses the one already in the cluster so a
-# re-run never rotates it out from under a live database.
+# The database is the platform's (Toolkit Manager's shared PostgreSQL), read in
+# tasks/shared-postgres.yml; the engine creates its own schema on startup.
 ###########################################################################
-- name: Use the Resolved Fine-Tuning Engine Database Password
-  set_fact:
-    finetune_engine_db_password: "{{ finetune_engine_postgres_password }}"
-  no_log: true
-
-###########################################################################
-# Infrastructure
-###########################################################################
-- name: Deploy Fine-Tuning Engine PostgreSQL
-  shell: |
-    helm upgrade --install {{ finetune_engine_postgres_release }} {{ finetune_api_source_path }}/helm-charts/postgresql \
-      --namespace {{ finetune_engine_namespace }} \
-      --set auth.username={{ finetune_engine_postgres_username }} \
-      --set auth.password={{ finetune_engine_db_password }} \
-      --set auth.database={{ finetune_engine_postgres_database }} \
-      --set persistence.enabled=true \
-      --set persistence.storageClass={{ finetune_persistence_storage_class }} \
-      --set persistence.size={{ finetune_engine_postgres_storage_size }} \
-      --wait --timeout 5m
-  args:
-    executable: /bin/bash
-  run_once: true
-  no_log: true
 
 # Created from the file rather than with --set: a --set value is copied into the
 # Helm release Secret and into the shell history, where a bearer token for
@@ -321,12 +297,21 @@
     export no_proxy="${no_proxy:+$no_proxy,}$HOST"
     export NO_PROXY="$no_proxy"
     {% endif %}
-    kubectl get pvc {{ finetune_engine_train_pvc }} -n {{ finetune_engine_train_namespace }} \
-      -o jsonpath='{.status.phase}'
+    PHASE=$(kubectl get pvc {{ finetune_engine_train_pvc }} -n {{ finetune_engine_train_namespace }} \
+      -o jsonpath='{.status.phase}')
+    # A class that binds on first use (volumeBindingMode WaitForFirstConsumer)
+    # leaves the claim Pending until the first training Job mounts it.
+    MODE=$(kubectl get storageclass {{ finetune_engine_train_pvc_storage_class }} \
+      -o jsonpath='{.volumeBindingMode}' 2>/dev/null || true)
+    if [ "$PHASE" = Pending ] && [ "$MODE" = WaitForFirstConsumer ]; then
+      echo "Bound on first use"
+    else
+      echo "$PHASE"
+    fi
   args:
     executable: /bin/bash
   register: finetune_engine_train_pvc_phase
-  until: finetune_engine_train_pvc_phase.stdout == 'Bound'
+  until: finetune_engine_train_pvc_phase.stdout in ['Bound', 'Bound on first use']
   retries: 30
   delay: 5
   changed_when: false
@@ -390,8 +375,8 @@
   set_fact:
     finetune_engine_files_args: >-
       {% if finetune_train_remote | bool %}
-      --set-string filesApi.url={{ ('https://' + cluster_url + finetune_url_prefix) | quote }}
-      --set-json 'filesApi.resolve={{ (cluster_url + ':' + finetune_files_api_ip) | to_json }}'
+      --set-string filesApi.url={{ ('https://' + finetune_host + finetune_url_prefix) | quote }}
+      --set-json 'filesApi.resolve={{ (finetune_host + ':' + finetune_files_api_ip) | to_json }}'
       --set-string filesApi.tlsVerify={{ finetune_files_api_tls_verify | default('false') | quote }}
       --set-string trainCluster.kubeconfigSecret.name={{ finetune_engine_train_kubeconfig_secret | quote }}
       {% else %}
@@ -442,7 +427,8 @@
       --set-string trainCluster.cpuLimit={{ finetune_engine_train_cpu_limit | quote }} \
       --set-string trainCluster.memoryRequest={{ finetune_engine_train_memory_request | quote }} \
       --set-string trainCluster.memoryLimit={{ finetune_engine_train_memory_limit | quote }} \
-      --set-string waitForDatabase.host={{ (finetune_engine_postgres_release + '.' + finetune_engine_namespace + '.svc.cluster.local') | quote }} \
+      --set-string waitForDatabase.host={{ finetune_db.engine.host | quote }} \
+      --set waitForDatabase.port={{ finetune_db.engine.port | int }} \
       --set logStore.enabled={{ finetune_engine_log_store_enabled | default(true) | bool | lower }} \
       --set-string logStore.persistence.size={{ finetune_engine_log_store_size | default('20Gi') | quote }} \
       --set-string logStore.persistence.storageClass={{ finetune_persistence_storage_class | quote }} \
@@ -454,7 +440,7 @@
       --set-string networkPolicy.egress.filesApiNamespace={{ dataprep_namespace | quote }} \
       --set networkPolicy.egress.filesApiPort={{ dataprep_service_port | int }} \
       --set networkPolicy.ambientMesh={{ (finetune_namespace_labels['istio.io/dataplane-mode'] | default('')) == 'ambient' }} \
-      --set-json 'secrets.databaseUrl={{ ('postgresql+asyncpg://' + finetune_engine_postgres_username + ':' + finetune_engine_db_password + '@' + finetune_engine_postgres_release + '.' + finetune_engine_namespace + '.svc.cluster.local:' + finetune_engine_postgres_port + '/' + finetune_engine_postgres_database) | to_json }}' \
+      --set-json 'secrets.databaseUrl={{ ('postgresql+asyncpg://' + finetune_db.engine.url_auth) | to_json }}' \
       {{ finetune_engine_proxy_args | default('') }} \
       --wait --timeout 5m
   args:

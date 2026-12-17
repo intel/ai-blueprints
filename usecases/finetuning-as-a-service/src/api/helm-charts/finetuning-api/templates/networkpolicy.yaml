@@ -52,11 +52,14 @@ spec:
     {{- end }}
 
   egress:
-  # PostgreSQL database
+  # The platform's shared PostgreSQL (CloudNativePG cluster)
   - to:
-    - podSelector:
+    - namespaceSelector:
         matchLabels:
-          app: postgres
+          kubernetes.io/metadata.name: {{ .Values.networkPolicy.egress.postgres.namespace }}
+      podSelector:
+        matchLabels:
+          cnpg.io/cluster: {{ .Values.networkPolicy.egress.postgres.cluster }}
     ports:
     - protocol: TCP
       port: 5432

@@ -54,32 +54,44 @@ async def read_training_file(file_id: str, user_id: str) -> List[Dict[str, Any]]
         )
 
     url = f"{base}/v1/files/{file_id}/content"
+    too_large = InvalidRequestError(
+        f"Training file {file_id} is over the {MAX_BYTES // (1024 * 1024)}MB limit for "
+        f"utterance extraction.",
+        param="training_file", code="training_file_too_large",
+    )
     try:
         async with httpx.AsyncClient(
             timeout=max(settings.dataprep.timeout, 60), verify=settings.dataprep.verify_ssl
         ) as client:
-            response = await client.get(url, headers=_identity_headers(user_id))
+            async with client.stream("GET", url, headers=_identity_headers(user_id)) as response:
+                if response.status_code == 404:
+                    raise InvalidRequestError(
+                        f"Training file {file_id} was not found for this user. The files API "
+                        f"scopes by owner and answers 404 rather than 403 when the identity "
+                        f"does not match.",
+                        param="training_file", code="training_file_not_found",
+                    )
+                if response.status_code >= 400:
+                    body = (await response.aread())[:200].decode("utf-8", errors="replace")
+                    raise ServiceUnavailableError(
+                        f"Data Prep returned {response.status_code} for {file_id}: {body}"
+                    )
+                length = response.headers.get("content-length", "")
+                if length.isdigit() and int(length) > MAX_BYTES:
+                    raise too_large
+                # Stop reading as soon as the limit is passed, so an oversized
+                # file never sits whole in memory.
+                chunks: List[bytes] = []
+                size = 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_BYTES:
+                        raise too_large
+                    chunks.append(chunk)
     except httpx.HTTPError as exc:
         raise ServiceUnavailableError(f"Could not reach the Data Prep service: {exc}") from exc
 
-    if response.status_code == 404:
-        raise InvalidRequestError(
-            f"Training file {file_id} was not found for this user. The files API scopes by owner "
-            f"and answers 404 rather than 403 when the identity does not match.",
-            param="training_file", code="training_file_not_found",
-        )
-    if response.status_code >= 400:
-        raise ServiceUnavailableError(
-            f"Data Prep returned {response.status_code} for {file_id}: {response.text[:200]}"
-        )
-
-    raw = response.content
-    if len(raw) > MAX_BYTES:
-        raise InvalidRequestError(
-            f"Training file {file_id} is {len(raw) // (1024 * 1024)}MB, over the "
-            f"{MAX_BYTES // (1024 * 1024)}MB limit for utterance extraction.",
-            param="training_file", code="training_file_too_large",
-        )
+    raw = b"".join(chunks)
 
     rows: List[Dict[str, Any]] = []
     skipped = 0

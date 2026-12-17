@@ -189,25 +189,24 @@ async def prepare_data(
 
 
 @router.get("/status/{job_id}", response_model=JobStatusResponse)
-async def get_prepare_data_status(job_id: str) -> Dict[str, Any]:
+async def get_prepare_data_status(
+    job_id: str,
+    user_id: str = Depends(get_current_user_id),
+) -> Dict[str, Any]:
     """
     Get the status and result of your data preparation job.
     Returns the processed files when completed.
     """
+    meta = get_job_metadata(job_id)
+    if not meta or meta.get("user_id") != user_id:
+        raise HTTPException(status_code=404, detail="Job not found")
     task_result = AsyncResult(job_id, app=celery_app)
     status, result, error = _resolve_chord_status(task_result)
-    if (get_job_metadata(job_id) or {}).get("cancelled_at"):
+    if meta.get("cancelled_at"):
         status, error = CANCELLED, "Cancelled by the user"
 
-    # If the parent task delegated to a chord, expose the chord's ID to the caller
-    if (
-        task_result.ready()
-        and task_result.successful()
-        and isinstance(task_result.result, dict)
-        and "chord_id" in task_result.result
-    ):
-        job_id = task_result.result["chord_id"]
-
+    # job_id stays the submission ID: ownership metadata is stored under it, so
+    # it is the only ID that can be polled or cancelled.
     return {
         "job_id": job_id,
         "status": status,

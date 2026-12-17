@@ -82,7 +82,7 @@ const DataPrepWizard: React.FC<DataPrepWizardProps> = ({ onJobsCreated }) => {
   };
 
   const handleSelectAll = () => {
-    setSelectedFiles(files);
+    setSelectedFiles(documents);
   };
 
   const handleClearSelection = () => {
@@ -171,8 +171,8 @@ const DataPrepWizard: React.FC<DataPrepWizardProps> = ({ onJobsCreated }) => {
             </Col>
             <Col>
               <Space>
-                <Button onClick={handleSelectAll} disabled={files.length === 0}>
-                  Select All ({files.length})
+                <Button onClick={handleSelectAll} disabled={documents.length === 0}>
+                  Select All ({documents.length})
                 </Button>
                 <Button onClick={handleClearSelection} disabled={selectedFiles.length === 0}>
                   Clear Selection

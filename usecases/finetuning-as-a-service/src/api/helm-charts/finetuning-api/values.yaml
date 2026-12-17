@@ -232,11 +232,22 @@ networkPolicy:
     fromNamespaces: []
     fromPodLabels: {}
   egress:
+    # The platform's shared PostgreSQL (Toolkit Manager's CloudNativePG cluster).
+    postgres:
+      namespace: postgresql
+      cluster: postgresql
     # The Kubernetes API server's real port. The API installs, reads and
     # removes model deployments through it; policies see the endpoint after
     # the kubernetes Service's 443 is translated, so 443 alone is not enough.
     apiServerPorts:
       - 6443
+
+# Wait for the database before starting: the platform's shared PostgreSQL
+# (host and port set by the playbook from its Secret).
+waitForDatabase:
+  image: busybox:1.36
+  host: "postgresql-rw.postgresql.svc.cluster.local"
+  port: 5432
 
 # Security Context
 securityContext:

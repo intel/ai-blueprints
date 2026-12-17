@@ -4,8 +4,6 @@ metadata:
   name: {{ include "finetuning-ui.fullname" . }}
   labels:
     {{- include "finetuning-ui.labels" . | nindent 4 }}
-  annotations:
-    checksum/values: {{ .Values | toYaml | sha256sum }}
 spec:
   {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
@@ -15,6 +13,9 @@ spec:
       {{- include "finetuning-ui.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      annotations:
+        # On the pod template, so a changed value (a rotated secret) rolls the pods.
+        checksum/values: {{ .Values | toYaml | sha256sum }}
       labels:
         {{- include "finetuning-ui.selectorLabels" . | nindent 8 }}
     spec:
@@ -40,6 +41,13 @@ spec:
             - name: {{ .name }}
               value: {{ .value | quote }}
             {{- end }}
+          {{- if .Values.app.secretEnv }}
+          # Secret values (NEXTAUTH_SECRET) come from the chart's Secret, so they
+          # are not readable from the Deployment or Pod spec.
+          envFrom:
+            - secretRef:
+                name: {{ include "finetuning-ui.fullname" . }}-secret
+          {{- end }}
 
           ports:
             - name: http

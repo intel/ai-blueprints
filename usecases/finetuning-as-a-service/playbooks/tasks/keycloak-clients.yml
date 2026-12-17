@@ -1,0 +1,87 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+###########################################################################
+# This use case's two clients in the platform realm of the shared Keycloak
+#
+# Converged with Toolkit Manager's own helper (roles/keycloak, oidc_client.yaml),
+# the one its Headlamp, Langfuse and LiteLLM use: it creates the client when
+# absent, updates it only when its settings differ, and keeps the client secret
+# beside Keycloak (Secret keycloak/<realm>-<client>-client), so a re-run never
+# rotates it. Runs on every deploy (it changes nothing when nothing differs),
+# so a single component's run still has both secrets.
+#
+# Sets oidc_client_secret (browser client the gateway signs people in with) and
+# nvidia_keycloak_client_secret (client the API calls the engine with).
+###########################################################################
+
+# Also the check that it exists: Toolkit Manager always deploys it.
+- name: Keycloak | Wait until it is ready
+  command: >-
+    kubectl -n {{ keycloak_namespace }} rollout status statefulset/{{ keycloak_statefulset }} --timeout=600s
+  changed_when: false
+
+- name: Keycloak | Check the realm
+  block:
+    - name: Keycloak | Look up realm {{ keycloak_realm }}
+      include_role:
+        name: keycloak
+        tasks_from: kcadm.yaml
+      vars:
+        _kc_args: [get, "realms/{{ keycloak_realm }}", --fields, realm]
+  rescue:
+    - name: Keycloak | Fail when the realm is missing
+      fail:
+        msg: >-
+          Realm {{ keycloak_realm }} is not in the shared Keycloak. People sign in to
+          every platform UI through it, and it comes with Toolkit Manager. Upgrade
+          the platform, or set keycloak_realm in {{ finetune_config_file }} to an
+          existing realm.
+
+# Browser login, run by the platform gateway (Envoy) for this use case's route.
+# The helper adds the groups claim the gateway admits people by.
+- name: Keycloak | Client {{ oidc_client_id }}
+  include_role:
+    name: keycloak
+    tasks_from: oidc_client.yaml
+  vars:
+    base_domain_name: "{{ cluster_url }}"
+    routing_mode: "{{ finetune_routing_mode }}"
+    keycloak_platform_realm: "{{ keycloak_realm }}"
+    keycloak_client:
+      id: "{{ oidc_client_id }}"
+      redirect_uris: ["https://{{ finetune_host }}{{ finetune_ui_base_path }}/oauth2/callback"]
+      post_logout_uris: ["https://{{ finetune_host }}{{ finetune_ui_base_path }}/*"]
+
+- name: Keycloak | Secret of {{ oidc_client_id }}
+  set_fact:
+    oidc_client_secret: "{{ keycloak_client_secret }}"
+  no_log: true
+
+# Machine-to-machine only: the Fine-Tuning API uses it with the
+# client_credentials grant to call the engine, which accepts a token only when
+# its azp is this client. No browser flow, so it cannot sign a person in even if
+# the secret leaks. An engine with its own identity provider
+# (nvidia_keycloak_token_url set) brings its own client and secret instead.
+- name: Keycloak | Client {{ nvidia_keycloak_client_id }}
+  include_role:
+    name: keycloak
+    tasks_from: oidc_client.yaml
+  vars:
+    base_domain_name: "{{ cluster_url }}"
+    routing_mode: "{{ finetune_routing_mode }}"
+    keycloak_platform_realm: "{{ keycloak_realm }}"
+    keycloak_client:
+      id: "{{ nvidia_keycloak_client_id }}"
+      standard_flow: false
+      service_account: true
+      pkce: false
+      groups_claim: false
+  when: not (finetune_config.nvidia_keycloak_token_url | default('', true))
+
+- name: Keycloak | Secret of {{ nvidia_keycloak_client_id }}
+  set_fact:
+    nvidia_keycloak_client_secret: >-
+      {{ keycloak_client_secret if not (finetune_config.nvidia_keycloak_token_url | default('', true))
+         else finetune_config.nvidia_keycloak_client_secret | default('') }}
+  no_log: true

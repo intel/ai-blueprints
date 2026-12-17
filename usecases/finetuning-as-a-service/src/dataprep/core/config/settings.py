@@ -58,7 +58,7 @@ class Settings:
     # Langfuse (optional): used by the /v1/langfuse import endpoints.
     LANGFUSE_URL: str = os.getenv(
         "LANGFUSE_URL",
-        "http://genai-gateway-trace-web.genai-gateway.svc.cluster.local:3000",
+        "http://langfuse-web.langfuse.svc.cluster.local:3000",
     )
     # The default project: a Langfuse public API key is scoped to one project,
     # so this pair decides which project's traces the import page shows unless
@@ -118,7 +118,7 @@ class Settings:
     # dropdown falls back to every model seen in traces.
     GENAI_GATEWAY_URL: str = os.getenv(
         "GENAI_GATEWAY_URL",
-        "http://genai-gateway-service.genai-gateway.svc.cluster.local:4000",
+        "http://litellm.litellm.svc.cluster.local:4000",
     )
     LITELLM_MASTER_KEY: str = os.getenv("LITELLM_MASTER_KEY", "")
     GENAI_GATEWAY_TIMEOUT_SECONDS: int = int(os.getenv("GENAI_GATEWAY_TIMEOUT_SECONDS", "15"))

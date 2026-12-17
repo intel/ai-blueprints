@@ -26,8 +26,7 @@
       litellm_enabled: true); this use case deploys on top of it.
   when: toolkit_namespace.rc != 0
 
-# The base domain the platform gateway serves. Every route of this use case
-# lives under finetune_url_prefix on that host, so no extra DNS entry is needed.
+# The base domain the platform gateway serves.
 - name: Read the Cluster Domain from the Platform Gateway
   command: >-
     kubectl -n {{ platform_gateway_namespace }} get gateway {{ platform_gateway_name }}
@@ -51,28 +50,15 @@
       cluster_url in finetune-config.cfg.
   when: cluster_url | length == 0
 
-# Toolkit Manager routes either by subdomain (the default) or, with
-# routing_mode: path, everything under the apex host by path. Path mode admits
-# an apex route only from a labelled namespace whose paths are registered in
-# the platform's path grants, and moves Keycloak to <host>/keycloak; this use
-# case does neither yet. Path mode shows on the Gateway itself: the apex
-# listener then accepts routes from a namespace selector instead of from All.
-- name: Read the Platform Routing Mode
-  command: >-
-    kubectl -n {{ platform_gateway_namespace }} get gateway {{ platform_gateway_name }}
-    -o 'jsonpath={.spec.listeners[?(@.name=="{{ platform_gateway_listener }}")].allowedRoutes.namespaces.from}'
-  changed_when: false
-  failed_when: false
-  register: toolkit_apex_from
-
-- name: Fail on Path Routing Mode
-  fail:
-    msg: >-
-      The platform gateway runs in path routing mode (routing_mode: path): its
-      {{ platform_gateway_listener }} listener only admits labelled namespaces
-      with registered path grants. FineTuning-as-a-Service supports the
-      default subdomain mode only for now.
-  when: toolkit_apex_from.stdout | default('') | trim == 'Selector'
+# This use case's own host, published with Toolkit Manager's gateway role
+# (deploy-routes.yml): finetuning-as-a-service.<base domain> in subdomain mode,
+# the apex host in path mode. Every page and API is under finetune_url_prefix
+# on it either way, so the UI (built with that base path) is the same in both.
+- name: Set This Use Case's Host
+  set_fact:
+    finetune_host: >-
+      {{ cluster_url if finetune_routing_mode == 'path'
+         else finetune_subdomain ~ '.' ~ cluster_url }}
 
 # Recorded by the platform's gateway role (Toolkit Manager after its
 # self-service routing change) for other repos to read. Older installs have
@@ -160,12 +146,12 @@
       with the gateway and drives semantic routing.
   when: litellm_master_key | length == 0
 
-# Optional: only the embedding model download needs it, and only for gated
-# models. The toolkit stores it once for all model releases.
+# Optional: only gated base models need it. model-manager keeps it in its
+# namespace (from HF_TOKEN when a model is deployed); HF_TOKEN here wins.
 - name: Read the Hugging Face Token
   shell: >-
-    kubectl -n {{ finetune_inference_namespace }} get secret {{ toolkit_hf_token_secret }}
-    -o jsonpath='{.data.hugging-face-token}' 2>/dev/null | base64 -d 2>/dev/null || true
+    kubectl -n {{ toolkit_hf_token_namespace }} get secret {{ toolkit_hf_token_secret }}
+    -o jsonpath='{.data.token}' 2>/dev/null | base64 -d 2>/dev/null || true
   changed_when: false
   register: toolkit_hf_token
   no_log: true

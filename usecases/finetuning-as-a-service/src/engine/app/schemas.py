@@ -8,8 +8,8 @@ class TrainingRequest(BaseModel):
     job_id: Optional[int] = Field(None, description="Optional custom job ID. If not provided, will be auto-generated")
     username: str = Field(..., description="Username of the user submitting the job")
     model_name: str = Field(..., description="HuggingFace model name (e.g., 'unsloth/llama-3-8b-bnb-4bit')")
-    input_filenames: List[str] = Field(..., description="List of file IDs from FILES API (e.g., ['file-abc123xyz'])")
-    hyperparameters: Optional[Dict] = Field(
+    input_filenames: List[str] = Field(..., min_length=1, description="List of file IDs from FILES API (e.g., ['file-abc123xyz'])")
+    hyperparameters: Dict = Field(
         default_factory=dict,
         description="Training hyperparameters. Use either 'num_train_epochs' (epoch-based) or 'max_steps' (step-based). If both provided, max_steps takes precedence.",
         examples=[

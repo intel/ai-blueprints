@@ -3,7 +3,7 @@
 
 import logging
 
-from fastapi import APIRouter, File, UploadFile, HTTPException, Depends, Request
+from fastapi import APIRouter, File, Form, UploadFile, HTTPException, Depends, Request
 from typing import Optional
 
 from core.schemas import FileObject, DeleteResponse
@@ -37,7 +37,7 @@ async def validate_file_type(file: UploadFile = File(...)):
 async def upload_file(
     request: Request,
     file: UploadFile = Depends(validate_file_type),
-    purpose: str = "finetuning",
+    purpose: str = Form("finetuning"),
     user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
@@ -200,11 +200,11 @@ async def get_presigned_url(
             raise HTTPException(status_code=404, detail="File not found")
 
         # Check if file exists in MinIO
-        if not file_handler.file_exists(file_id):
+        if not file_handler.file_exists(file_id, user_id=user_id):
             raise HTTPException(status_code=404, detail="File not found in storage")
 
         # Generate presigned URL
-        presigned_url = file_handler.get_presigned_url(file_id, method="GET", expires_seconds=expires)
+        presigned_url = file_handler.get_presigned_url(file_id, user_id=user_id, method="GET", expires_seconds=expires)
 
         if not presigned_url:
             raise HTTPException(status_code=500, detail="Failed to generate presigned URL")

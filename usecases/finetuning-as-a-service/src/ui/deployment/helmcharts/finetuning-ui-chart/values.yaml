@@ -2,7 +2,8 @@
 replicaCount: 1
 
 image:
-  repository: localhost:5000/finetuning-ui
+  # Set by playbooks/deploy-ui.yml (<finetune_registry>/finetuning-ui).
+  repository: registry.kube-system.svc.cluster.local:5000/finetuning-ui
   pullPolicy: Always
   tag: "latest"
 
@@ -43,6 +44,10 @@ basePath: "/finetuning-as-a-service/ui"
 app:
   port: 3000
 
+  # Secret env vars (name: value), stored in <fullname>-secret and loaded with
+  # envFrom. Set NEXTAUTH_SECRET here, not in env.
+  secretEnv: {}
+
   # Added ENV variables here
   env:
     - name: NEXT_PUBLIC_AUTH_URL
@@ -58,8 +63,6 @@ app:
     - name: NEXT_PUBLIC_BASE_PATH
       value: ""
     - name: NEXTAUTH_URL
-      value: ""
-    - name: NEXTAUTH_SECRET
       value: ""
   healthChecks:
     enabled: false

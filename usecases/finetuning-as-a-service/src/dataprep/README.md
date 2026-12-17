@@ -220,15 +220,10 @@ dataprep/
 
 ## Deployment
 
-**Kubernetes/Helm:**
-```bash
-# Deploy all components
-helm install postgres ./helmcharts/postgres/
-helm install redis ./helmcharts/redis-broker/
-helm install minio ./helmcharts/minio-data-store/
-helm install dataprep-api ./helmcharts/data-prep-backend/
-helm install celery-worker ./helmcharts/celery-worker/
-```
+Deployed by the use case's `deploy.sh` (`./deploy.sh --tags dataprep`). Its
+database and bucket are the platform's shared PostgreSQL and object store (see
+`docs/deployment.md`, "Platform settings this blueprint needs"); only the Celery
+broker (`helmcharts/redis-broker`) is its own.
 
 ## Support
 

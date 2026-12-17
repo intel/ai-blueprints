@@ -43,6 +43,21 @@ langfuse_org_keys: ""
 # fine-tuned here.
 finetune_qa_model: ""
 
+# Toolkit Manager checkout that installed this platform (it has ./model-manager
+# and env/<name>/). Its model-manager deploys the models this use case needs from
+# the platform's catalog. Blank: ~/toolkit-manager.
+toolkit_manager_dir: ""
+
+# Its environment (env/<name>, what TKM_ENV names). Blank: the only one there.
+toolkit_manager_env: ""
+
+# This use case's S3 user in the platform's shared object store: the entry you
+# added to object_store_consumers in the Toolkit Manager environment (see
+# docs/deployment.md, "Platform settings this blueprint needs"). The same secret
+# key goes in both places; it is required.
+finetune_object_store_access_key: "finetuning"
+finetune_object_store_secret_key: ""
+
 # ── Fine-Tuning Engine connection ────────────────────────────────────────────
 # URL of the fine-tuning engine. The in-cluster Service of the engine deployed by
 # playbooks/deploy-finetuning-engine.yml. No trailing slash.
@@ -63,7 +78,9 @@ nvidia_keycloak_token_url: ""
 # accept exactly this client id as its token audience — so changing the id here
 # changes it in all three places.
 nvidia_keycloak_client_id: "finetuning-backend"
-# Blank: generated. Set it only for an external engine with its own IdP.
+# Only for an external engine with its own IdP (nvidia_keycloak_token_url set).
+# Otherwise the client is in the shared Keycloak, and Toolkit Manager's Keycloak
+# helper keeps its secret (Secret keycloak/platform-finetuning-backend-client).
 nvidia_keycloak_client_secret: ""
 
 # Set to "false" if the engine / Keycloak use self-signed certificates.
@@ -144,9 +161,9 @@ finetune_users_group: "finetuning-users"
 # Groups admitted. Blank: platform-admins and finetune_users_group.
 finetune_allowed_groups: []
 
+# Its secret is kept by Toolkit Manager's Keycloak helper beside Keycloak
+# (Secret keycloak/platform-finetuning-ui-client).
 oidc_client_id: "finetuning-ui"
-# Blank: generated (and set on the client in the shared Keycloak).
-oidc_client_secret: ""
 
 # Public base URL of the shared Keycloak, i.e. the issuer host in the tokens.
 # Blank: read from the Keycloak CR (https://keycloak.<base domain>).

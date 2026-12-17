@@ -13,7 +13,7 @@ cd ../..                    # usecases/finetuning-as-a-service
 ./deploy.sh --tags api      # or --tags build,api after a code change
 ```
 
-It is then served at `https://<cluster host>/finetuning-as-a-service/`, with
+It is then served at `https://<host>/finetuning-as-a-service/` (`<host>`: `finetuning-as-a-service.<base domain>`), with
 the interactive docs at `/finetuning-as-a-service/api/docs`.
 
 ## Endpoints
@@ -51,7 +51,7 @@ playbooks. The values you would touch are in
 | Setting | Comes from |
 |---|---|
 | Engine URL, token URL, client id / secret | `finetune-config.cfg` (`nvidia_*`), secret generated |
-| Database URL | generated password, `finetuning-service-postgresql` release |
+| Database URL | database `finetuning-api` in the platform's shared PostgreSQL (Secret `finetuning-api-db-secret`) |
 | Gateway URL and master key | the toolkit's LiteLLM, Secret `genai-gateway-master-key` |
 | Data Prep URL | in-cluster Service, used to validate training files |
 | Model deployment | KServe `LLMInferenceService`s in `finetuning-models`, from the serving profile ConfigMap `finetuning-models/finetuning-serving` |

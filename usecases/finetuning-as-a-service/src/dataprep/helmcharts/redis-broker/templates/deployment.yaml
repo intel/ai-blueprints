@@ -9,6 +9,9 @@ metadata:
     heritage: {{ .Release.Service }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  # Single broker on one data volume: stop the old pod before the new one starts.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: {{ include "redis.name" . }}
@@ -51,7 +54,11 @@ spec:
               mountPath: /tmp
       volumes:
         - name: redis-data
+          {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
             claimName: {{ include "redis.fullname" . }}-pvc
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
         - name: tmp
           emptyDir: {}

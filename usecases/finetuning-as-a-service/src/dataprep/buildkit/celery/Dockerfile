@@ -44,8 +44,9 @@ ENV DOCLING_ARTIFACTS_PATH=/usr/local/share/docling/models \
 RUN docling-tools models download -o "$DOCLING_ARTIFACTS_PATH" layout tableformer \
  && chmod -R a+rX "$DOCLING_ARTIFACTS_PATH"
 
-# Copy application source (separate layer so requirements cache survives source changes)
-COPY . .
+# Copy only the application package (separate layer so requirements cache
+# survives source changes); local .env files in the context stay out of the image
+COPY core/ ./core/
 
 # Create non-root user to avoid running as root (DS-0002 / CIS Docker Benchmark)
 RUN groupadd --gid 1000 appuser \

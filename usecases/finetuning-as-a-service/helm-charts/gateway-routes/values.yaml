@@ -7,11 +7,12 @@
 host: ""
 basePath: /finetuning-as-a-service
 
-# The platform Gateway and its listener for the base domain.
+# Where the routes attach: gateway_publish.parent_ref from Toolkit Manager's
+# gateway role (publish.yaml), i.e. this use case's ListenerSet in subdomain
+# mode, or the platform Gateway's apex listener in path mode.
+parentRef: {}
+
 platformGateway:
-  name: eg-gateway
-  namespace: envoy-gateway-system
-  sectionName: https-apex
   # Dataset uploads and model downloads outlast Envoy's default.
   requestTimeout: 3600s
 
@@ -37,6 +38,8 @@ dataprep:
 # OIDC login, keeps the tokens in cookies, refreshes them, admits only the
 # allowed groups and passes the user on in X-Forwarded-User.
 sso:
+  # Login nonce lifetime (Envoy Gateway 1.7+), as Toolkit Manager's own SSO.
+  loginTTL: 1800s
   # Issuer as browsers see it (redirects, token `iss`), e.g.
   # https://keycloak.example.com/realms/platform
   issuer: ""

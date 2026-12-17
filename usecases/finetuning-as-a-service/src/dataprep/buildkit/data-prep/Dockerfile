@@ -14,8 +14,10 @@ WORKDIR /app
 COPY dataprep/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the entire dataprep application
-COPY dataprep/ .
+# Copy only the application modules and entry point; local .env files in the
+# context stay out of the image
+COPY dataprep/main.py ./
+COPY dataprep/core/ ./core/
 
 # Create non-root user to avoid running as root (DS-0002 / CIS Docker Benchmark)
 RUN groupadd --gid 1000 appuser \

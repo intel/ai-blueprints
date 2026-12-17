@@ -51,7 +51,8 @@ from ..errors import (
 from ..gateway import GatewayError, GatewayUnavailable, gateway_client
 from ..k8s import KubeApiError, kube_client
 from ..middleware import limiter
-from ..model_naming import resolve_served_model_name
+from .. import kserve_serving as ks
+from ..model_naming import release_name_for_job, resolve_served_model_name
 from ..observability import get_logger
 from ..schemas import (
     ExtractUtterancesRequest, ExtractUtterancesResponse, GatewayReadiness,
@@ -95,6 +96,29 @@ async def _load_owned_job(job_id: str, user_id: str) -> Dict[str, Any]:
 
 def _served_model_name(job_row: Dict[str, Any]) -> str:
     return resolve_served_model_name(job_row["model"], job_row["created_at"], job_row.get("suffix"))
+
+
+async def _require_model_ownership(job_row: Dict[str, Any], model_name: str) -> None:
+    """
+    Refuse to change routes for a model name this job's deployment does not serve.
+
+    Names are chosen at submission and not unique, so owning the job is not
+    owning the name: another job could carry the same name as a model already on
+    the gateway. A route is keyed by that name, so the gateway entry has to point
+    at this job's own deployment before its routes are touched.
+    """
+    if not gateway_client.configured:
+        return
+    api_base = ks.service_url(release_name_for_job(job_row["id"]), settings.deployment.namespace)
+    try:
+        taken = await gateway_client.name_taken(model_name, api_base)
+    except (GatewayError, GatewayUnavailable) as exc:
+        raise ServiceUnavailableError(f"Could not read the gateway: {exc}") from exc
+    if taken:
+        raise ForbiddenError(
+            f"The model name {model_name!r} on the gateway belongs to another deployment, "
+            f"not to this job's model, so its semantic routes cannot be changed from here."
+        )
 
 
 def _parse_router(model_entry: Optional[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Optional[str], Optional[str]]:
@@ -402,6 +426,7 @@ async def put_semantic_route(
     router_name = status.router_name
     _validate_router_name(router_name, status)
     this_model = status.this_model
+    await _require_model_ownership(job_row, this_model)
     utterances = [u.strip() for u in body.utterances if u and u.strip()]
     if not utterances:
         raise InvalidRequestError("At least one utterance is required", param="utterances")
@@ -565,6 +590,7 @@ async def delete_semantic_route(
 ):
     """Stop routing to this job's model, leaving other models' routes in place."""
     job_row = await _load_owned_job(job_id, current_user["user_id"])
+    await _require_model_ownership(job_row, _served_model_name(job_row))
     before = await _status(job_row, router_name)
     removed = await remove_route_for_model(
         _served_model_name(job_row), router_name=before.router_name if router_name else None

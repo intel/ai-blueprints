@@ -575,20 +575,15 @@ class NvidiaAdapter(ResourceAdapter):
                         progress=0.0
                     )
                 else:
+                    # Not a verdict on the job: it may still be running. Raise so
+                    # the caller falls back to the cached row instead of showing
+                    # a terminal failure.
                     logger.error(f"Backend API error for job status: {response.status_code} - {response.text}")
-                    return JobStatusResponse(
-                        status=JobStatus.FAILED,
-                        error_message=f"Backend API error: status code {response.status_code}",
-                        progress=0.0
-                    )
+                    raise RuntimeError(f"Backend API error: status code {response.status_code}")
 
         except Exception as e:
             logger.error(f"Error getting Nvidia job status {request.job_id}: {e}", exc_info=True)
-            return JobStatusResponse(
-                status=JobStatus.FAILED,
-                error_message="Failed to retrieve job status from backend",
-                progress=0.0
-            )
+            raise
 
     async def cancel_job(self, job_id: str, resource_job_id: str, auth_token: str = None) -> bool:
         """Cancel job on Nvidia/Unsloth API"""
