@@ -19,11 +19,11 @@ kubernetes>=35.0.0,<36
 
 # Ray — distributed parallel task execution (optional; only used when
 # RAY_ENABLED=true, otherwise the agent falls back to sequential execution).
-# Pinned to 2.56.x (~=) to patch CVE-2025-62593, CVE-2026-57516 and the other
+# Pinned to 2.57.x (~=) to patch CVE-2026-126195, CVE-2025-62593, CVE-2026-57516 and the other
 # 2025/2026 Ray advisories. When RAY_ENABLED=true the KubeRay cluster image must
 # match this client version: set kuberay_ray_image in config.agent-toolkit.yaml
-# to rayproject/ray:2.56.0-py312 (the agent-toolkit default is 2.40.0).
-ray[default]~=2.56.0
+# to rayproject/ray:2.57.0-py312 (the agent-toolkit default is 2.40.0).
+ray[default]~=2.57.0
 # aiohttp is pulled in transitively by ray[default]; pin the patched release
 # (CVE-2025/CVE-2026 aiohttp advisories are fixed in 3.14.3; ray needs >=3.13.3).
 aiohttp>=3.14.3
