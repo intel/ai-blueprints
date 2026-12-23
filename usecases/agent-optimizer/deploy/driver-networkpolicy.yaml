@@ -1,0 +1,15 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+#
+# The driver Job accepts no inbound connections; its outbound calls (the Kubernetes API, the slots) are unchanged.
+# Replace EVAL_NS with the evaluation namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-optimizer-driver
+  namespace: EVAL_NS
+spec:
+  podSelector:
+    matchLabels:
+      agent-optimizer/role: driver
+  policyTypes: ["Ingress"]
