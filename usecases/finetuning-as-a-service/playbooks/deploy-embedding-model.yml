@@ -1,0 +1,70 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+###########################################################################
+# The embedding model the semantic router encodes with
+#
+# LiteLLM's auto-router requires an embedding model registered in the gateway
+# (auto_router_embedding_model): it encodes the route utterances once and every
+# incoming query thereafter. Without one, a router cannot be created at all.
+#
+# It comes from the inference toolkit's model catalog (bge-base-en by default).
+# When the platform already serves it, that one is used. Otherwise Toolkit
+# Manager's model-manager deploys it, labelled as ours so uninstall removes only
+# what this use case asked for; model-manager also registers it with LiteLLM
+# (mode embedding), which is where the Fine-Tuning API finds it.
+###########################################################################
+
+- name: Embedding Model | Is it already served
+  kubernetes.core.k8s_info:
+    api_version: serving.kserve.io/v1alpha2
+    kind: LLMInferenceService
+    name: "{{ finetune_embedding_model }}"
+    namespace: "{{ finetune_embedding_namespace }}"
+  register: finetune_embedding_found
+  run_once: true
+
+- name: Embedding Model | Deploy it with model-manager
+  command:
+    argv:
+      - "{{ tkm_dir }}/model-manager"
+      - deploy
+      - "{{ finetune_embedding_model }}"
+      - --label
+      - "{{ finetune_owner_label }}"
+      - --wait
+  environment:
+    TKM_ENV: "{{ tkm_env }}"
+    http_proxy: "{{ env_proxy.http_proxy }}"
+    https_proxy: "{{ env_proxy.https_proxy }}"
+    no_proxy: "{{ env_proxy.no_proxy }}"
+  register: finetune_embedding_deploy
+  # model-manager waits for Ready itself; this only bounds a stuck download.
+  timeout: "{{ finetune_embedding_timeout }}"
+  when: finetune_embedding_found.resources | length == 0
+  run_once: true
+
+- name: Embedding Model | Wait until it answers
+  kubernetes.core.k8s_info:
+    api_version: serving.kserve.io/v1alpha2
+    kind: LLMInferenceService
+    name: "{{ finetune_embedding_model }}"
+    namespace: "{{ finetune_embedding_namespace }}"
+  register: finetune_embedding_status
+  until: >-
+    (finetune_embedding_status.resources | first | default({})).status.conditions | default([])
+    | selectattr('type', 'eq', 'Ready') | selectattr('status', 'eq', 'True') | list | length > 0
+  retries: 60
+  delay: 10
+  run_once: true
+
+- name: Embedding Model | Report
+  debug:
+    msg: >-
+      {{ finetune_embedding_namespace }}/{{ finetune_embedding_model }}
+      {{ 'deployed by model-manager for this use case' if finetune_embedding_deploy is changed
+         else 'already served by the platform (left as it is on uninstall)'
+         if (((finetune_embedding_found.resources | first).metadata.labels | default({}))
+              [finetune_owner_label.split('=')[0]] | default('')) != finetune_owner_label.split('=')[1]
+         else 'served, deployed earlier for this use case' }}
+  run_once: true

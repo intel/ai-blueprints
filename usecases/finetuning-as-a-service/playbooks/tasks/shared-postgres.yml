@@ -1,0 +1,60 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+###########################################################################
+# The databases this use case keeps in the platform's shared PostgreSQL
+#
+# Toolkit Manager runs one PostgreSQL (CloudNativePG cluster postgresql/postgresql)
+# and gives each consumer listed in its postgresql_databases setting a database,
+# a user and a Secret <name>-db-secret (keys host, port, database, username,
+# password) in the consumer's namespace. This use case does not create them: the
+# operator adds its three entries at platform install time (docs/deployment.md,
+# "Platform settings"). Here they are only read.
+#
+# Sets finetune_db.<key> = {host, port, database, username, password, url_auth}
+# for key in dataprep, api, engine.
+###########################################################################
+
+- name: Shared PostgreSQL | Read the database Secrets
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    name: "{{ item.name }}-db-secret"
+    namespace: "{{ item.namespace }}"
+  loop: "{{ finetune_shared_databases }}"
+  loop_control:
+    label: "{{ item.namespace }}/{{ item.name }}-db-secret"
+  register: _finetune_db_secrets
+  no_log: true
+
+- name: Shared PostgreSQL | Fail when a database is missing
+  vars:
+    _missing: >-
+      {{ _finetune_db_secrets.results | selectattr('resources', 'equalto', []) | map(attribute='item') | list }}
+  fail:
+    msg: |
+      The platform's shared PostgreSQL has no database for:
+      {% for m in _missing %}
+        - {{ m.name }} (Secret {{ m.namespace }}/{{ m.name }}-db-secret)
+      {% endfor %}
+      Add them to postgresql_databases in the Toolkit Manager environment and
+      re-run its PostgreSQL install; the entries are in docs/deployment.md,
+      "Platform settings this blueprint needs".
+  when: _missing | length > 0
+
+- name: Shared PostgreSQL | Connection details
+  set_fact:
+    finetune_db: >-
+      {%- set out = {} -%}
+      {%- for r in _finetune_db_secrets.results -%}
+      {%- set d = (r.resources | first).data -%}
+      {%- set c = {'host': d.host | b64decode, 'port': d.port | b64decode,
+                   'database': d.database | b64decode, 'username': d.username | b64decode,
+                   'password': d.password | b64decode} -%}
+      {%- set _ = c.update({'url_auth': (c.username | urlencode | replace('/', '%2F')) ~ ':'
+                                        ~ (c.password | urlencode | replace('/', '%2F'))
+                                        ~ '@' ~ c.host ~ ':' ~ c.port ~ '/' ~ c.database}) -%}
+      {%- set _ = out.update({r.item.key: c}) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true

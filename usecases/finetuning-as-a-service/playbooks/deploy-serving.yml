@@ -1,0 +1,116 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+###########################################################################
+# What fine-tuned models are served with, in the inference namespace.
+#
+# Models are served by the platform's KServe: the Fine-Tuning API creates one
+# LLMInferenceService per deployed model from the serving profile published
+# here (src/api/app/kserve_serving.py), and the router's encoder is one too.
+# Base models are kept in the model store between deployments.
+###########################################################################
+
+# Every deployed model mounts this one claim, so on a multi-node cluster it must
+# be ReadWriteMany. Same rule as the platform's own model store: ReadWriteMany,
+# except ReadWriteOnce on local-path (one node). finetune_model_store_access_mode
+# overrides it. An existing claim keeps its mode (it cannot be changed).
+- name: Read the Storage Classes
+  kubernetes.core.k8s_info:
+    api_version: storage.k8s.io/v1
+    kind: StorageClass
+  register: finetune_storage_classes
+
+- name: Choose the Model Store Access Mode
+  set_fact:
+    finetune_model_store_mode: >-
+      {%- set ns = namespace(provisioner='') -%}
+      {%- for sc in finetune_storage_classes.resources | default([]) -%}
+        {%- set annotations = sc.metadata.annotations | default({}) -%}
+        {%- if (finetune_model_store_class and sc.metadata.name == finetune_model_store_class)
+               or (not finetune_model_store_class
+                   and annotations.get('storageclass.kubernetes.io/is-default-class') == 'true') -%}
+          {%- set ns.provisioner = sc.provisioner | default('') -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ finetune_model_store_access_mode
+         or ('ReadWriteOnce' if 'local-path' in ns.provisioner else 'ReadWriteMany') }}
+
+- name: Look for an Existing Model Store
+  kubernetes.core.k8s_info:
+    kind: PersistentVolumeClaim
+    name: "{{ finetune_model_store_claim }}"
+    namespace: "{{ finetune_inference_namespace }}"
+  register: finetune_model_store_existing
+
+- name: Create the Model Store
+  when: finetune_model_store_existing.resources | length == 0
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: "{{ finetune_model_store_claim }}"
+        namespace: "{{ finetune_inference_namespace }}"
+        labels:
+          app.kubernetes.io/part-of: finetuning-as-a-service
+      spec: >-
+        {{ {'accessModes': [finetune_model_store_mode],
+            'resources': {'requests': {'storage': finetune_model_store_size}}}
+           | combine({'storageClassName': finetune_model_store_class} if finetune_model_store_class | length > 0 else {}) }}
+
+# Gated base models: the Hugging Face token, copied from the platform into this
+# namespace (the profile below only names the Secret).
+- name: Publish the Hugging Face Token
+  kubernetes.core.k8s:
+    state: "{{ 'present' if hugging_face_token | length > 0 else 'absent' }}"
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: "{{ toolkit_hf_token_secret }}"
+        namespace: "{{ finetune_inference_namespace }}"
+        labels:
+          app.kubernetes.io/part-of: finetuning-as-a-service
+      type: Opaque
+      stringData:
+        token: "{{ hugging_face_token }}"
+  no_log: true
+
+- name: Publish the Serving Profile
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: "{{ finetune_serving_profile_configmap }}"
+        namespace: "{{ finetune_inference_namespace }}"
+        labels:
+          app.kubernetes.io/part-of: finetuning-as-a-service
+      data:
+        profile.yaml: >-
+          {{ {'image': finetune_serving_image,
+              'args': finetune_serving_args,
+              'env': finetune_serving_env,
+              'kvCacheSpaceGib': finetune_serving_kv_cache_gib | int,
+              'maxLoraRank': finetune_serving_max_lora_rank | int,
+              'annotations': {'balloon.balloons.resource-policy.nri.io/container.main': finetune_serving_balloon},
+              'modelStore': {'claim': finetune_model_store_claim},
+              'hfTokenSecret': {'name': toolkit_hf_token_secret, 'key': 'token'},
+              'fetch': {'image': dataprep_image_repository + ':' + dataprep_image_tag,
+                        'credentialsSecret': finetune_inference_minio_secret,
+                        'bucket': dataprep_minio_bucket},
+              'proxy': {'https': (env_proxy | default({})).https_proxy | default(''),
+                        'http': (env_proxy | default({})).http_proxy | default(''),
+                        'no': (env_proxy | default({})).no_proxy | default('')}}
+             | to_nice_yaml(indent=2) }}
+
+# Earlier versions served models with a Helm chart of their own, published here.
+- name: Remove the Model Chart of an Earlier Version
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: ConfigMap
+    name: vllm-chart
+    namespace: "{{ finetune_inference_namespace }}"

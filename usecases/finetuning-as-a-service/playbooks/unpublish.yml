@@ -1,0 +1,73 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+###########################################################################
+# Take this use case off the platform gateway (deploy.sh --uninstall)
+#
+# Removes what Toolkit Manager's gateway role created for it in
+# deploy-routes.yml (its ListenerSet, host or path grant, certificate and portal
+# tile), with the same role and the same inputs. The routes themselves are a
+# Helm release, which deploy.sh removes.
+###########################################################################
+
+- name: Unpublish FineTuning-as-a-Service
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - ../vars/finetune-plugin-vars.yml
+
+  tasks:
+    - name: Check the Configuration File Exists
+      stat:
+        path: "{{ finetune_config_file }}"
+      register: finetune_config_stat
+
+    - name: Read the Configuration (when there is one)
+      include_vars:
+        file: "{{ finetune_config_file }}"
+        name: finetune_config
+      when: finetune_config_stat.stat.exists
+
+    - name: No Configuration
+      set_fact:
+        finetune_config: {}
+      when: not finetune_config_stat.stat.exists
+
+    - name: Find the Toolkit Manager Checkout
+      include_tasks: tasks/toolkit-manager.yml
+
+    - name: Read the Cluster Domain from the Platform Gateway
+      command: >-
+        kubectl -n {{ platform_gateway_namespace }} get gateway {{ platform_gateway_name }}
+        -o 'jsonpath={.spec.listeners[?(@.name=="{{ platform_gateway_listener }}")].hostname}'
+      changed_when: false
+      register: unpublish_host
+
+    # Made by the same role in deploy-routes.yml, so not part of the Helm release.
+    - name: Remove the Exemptions from the Gateway-wide JWT
+      include_role:
+        name: gateway
+        tasks_from: route_auth_exempt.yaml
+      vars:
+        cluster_distribution: "{{ tkm_global.cluster_distribution | default('kubernetes', true) }}"
+        gateway_route_name: "{{ finetune_subdomain }}-{{ item }}"
+        gateway_route_namespace: "{{ finetune_api_namespace }}"
+        gateway_route_state: absent
+      loop: [jobs, public]
+
+    - name: Unpublish This Use Case's Host
+      include_role:
+        name: gateway
+        tasks_from: unpublish.yaml
+      vars:
+        cluster_url: "{{ finetune_config.cluster_url | default('', true) or unpublish_host.stdout | trim }}"
+        base_domain_name: "{{ cluster_url }}"
+        routing_mode: "{{ finetune_routing_mode }}"
+        gateway_tls_mode: "{{ tkm_global.gateway_tls_mode | default('selfsigned') }}"
+        cluster_distribution: "{{ tkm_global.cluster_distribution | default('kubernetes', true) }}"
+        gateway_publish_name: "{{ finetune_subdomain }}"
+        gateway_publish_namespace: "{{ finetune_api_namespace }}"
+        gateway_publish_host: "{{ finetune_subdomain }}.{{ cluster_url }}"
+        gateway_publish_path: "{{ finetune_url_prefix }}"

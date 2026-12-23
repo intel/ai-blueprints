@@ -1,0 +1,73 @@
+replicaCount: 1
+image:
+  # Set by playbooks/deploy-dataprep.yml (<finetune_registry>/data-prep-backend).
+  repository: registry.kube-system.svc.cluster.local:5000/data-prep-backend
+  tag: latest
+  pullPolicy: Always
+service:
+  type: ClusterIP
+  port: 8000
+  targetPort: 8000
+env:
+- name: HOST
+  value: 0.0.0.0
+- name: PORT
+  value: '8000'
+- name: API_BASE_PATH
+  value: /finetuning-as-a-service/dataprep
+- name: ROOT_PATH
+  value: /finetuning-as-a-service/dataprep
+- name: MINIO_ENDPOINT
+  value: minio.dataprep.svc.cluster.local:9000
+- name: MINIO_BUCKET_NAME
+  value: dataprep
+- name: MINIO_SECURE
+  value: 'false'
+- name: MINIO_REGION
+  value: us-west-2
+- name: MINIO_CERT_VERIFY
+  value: 'false'
+- name: DB_HOST
+  value: postgres.dataprep.svc.cluster.local
+- name: DB_PORT
+  value: '5432'
+- name: DB_NAME
+  value: dataprep
+- name: DB_USER
+  value: postgres
+- name: DB_POOL_SIZE
+  value: '5'
+- name: DB_MAX_OVERFLOW
+  value: '10'
+- name: DB_POOL_RECYCLE
+  value: '3600'
+- name: ALLOWED_ORIGINS
+  value: http://localhost:3000,http://localhost:8080
+# Optional Secret whose keys are all loaded as env vars (tokens, API keys), so
+# they never appear in the Deployment spec. Set by playbooks/deploy-dataprep.yml.
+envFromSecret: ""
+secretEnv:
+- name: MINIO_ACCESS_KEY
+  secretName: minio-credentials
+  secretKey: access-key
+- name: MINIO_SECRET_KEY
+  secretName: minio-credentials
+  secretKey: secret-key
+- name: DB_PASSWORD
+  secretName: postgres-credentials
+  secretKey: password
+
+# Who may reach Data Prep (templates/networkpolicy.yaml). Set by
+# playbooks/deploy-dataprep.yml.
+networkPolicy:
+  enabled: true
+  # Istio ambient: also allow ztunnel's HBONE port and the kubelet probe source.
+  ambientMesh: false
+  ingress:
+    # The platform Gateway's Envoy proxies.
+    gateway:
+      name: eg-gateway
+      namespace: envoy-gateway-system
+      controllerNamespace: envoy-gateway-system
+    # The Fine-Tuning API, the engine and the local training namespace.
+    fromNamespaces: []

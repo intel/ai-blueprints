@@ -1,0 +1,34 @@
+{{- /* Copyright (C) 2026 Intel Corporation */ -}}
+{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- if .Values.networkPolicy.enabled }}
+# The Celery broker has no password, so only Data Prep's own pods may reach it:
+# the backend (which queues tasks and reads results) and the Celery worker.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "redis.fullname" . }}
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ include "redis.name" . }}
+      release: {{ .Release.Name }}
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    {{- range .Values.networkPolicy.clientAppLabels }}
+    - podSelector:
+        matchLabels:
+          app: {{ . }}
+    {{- end }}
+    ports:
+    - protocol: TCP
+      port: 6379
+    {{- if .Values.networkPolicy.ambientMesh }}
+    - protocol: TCP
+      port: 15008
+  - from:
+    - ipBlock:
+        cidr: 169.254.7.127/32
+    {{- end }}
+{{- end }}

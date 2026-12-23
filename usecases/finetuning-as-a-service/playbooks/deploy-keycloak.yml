@@ -1,0 +1,93 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+###########################################################################
+# This use case's group in the platform realm of the shared Keycloak, and a
+# check of the engine client.
+#
+# Keycloak, the realm (`platform`, the one realm people sign in to for every
+# platform UI) and its users belong to the platform (Toolkit Manager). The two
+# clients are converged on every run by tasks/keycloak-clients.yml, with
+# Toolkit Manager's own helper. Its helper has no group task, so the one group
+# that may use the portal is added here, through the same helper's kcadm call
+# (no shell, no admin password outside the Keycloak pod). People are added to
+# the group in the Keycloak admin console; other groups, users and AD/LDAP
+# federation are left alone.
+###########################################################################
+
+- name: Keycloak | Look up group {{ finetune_users_group }}
+  include_role:
+    name: keycloak
+    tasks_from: kcadm.yaml
+  vars:
+    _kc_args: [get, groups, -r, "{{ keycloak_realm }}", -q, "search={{ finetune_users_group }}", -q, exact=true, --fields, "id,name"]
+
+- name: Keycloak | Create group {{ finetune_users_group }}
+  include_role:
+    name: keycloak
+    tasks_from: kcadm.yaml
+  vars:
+    _kc_args: [create, groups, -r, "{{ keycloak_realm }}", -s, "name={{ finetune_users_group }}"]
+    _kc_write: true
+  when: >-
+    _kc_kcadm.stdout | from_json | selectattr('name', 'eq', finetune_users_group) | list | length == 0
+
+# Proves the exact grant the Fine-Tuning API will use, against the exact endpoint
+# it will call, from the API's own namespace (not the platform's). Cheaper to
+# find a wrong secret here than as a 401 on the first job submission, where it
+# reads as an engine fault. The secret goes in on stdin, not in the pod spec.
+- name: Verify Fine-Tuning Engine Client Can Obtain a Token
+  vars:
+    _overrides:
+      spec:
+        restartPolicy: Never
+        automountServiceAccountToken: false
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 100
+          runAsGroup: 101
+          seccompProfile: {type: RuntimeDefault}
+        containers:
+          - name: curl
+            image: curlimages/curl:8.10.1
+            stdin: true
+            stdinOnce: true
+            command:
+              - sh
+              - -euc
+              - |
+                read -r SECRET
+                curl -sf --max-time 20 -X POST "$TOKEN_URL" \
+                  -d grant_type=client_credentials -d "client_id=$CLIENT_ID" \
+                  --data-urlencode "client_secret=$SECRET" | grep -q access_token && echo token-ok
+            env:
+              - {name: TOKEN_URL, value: "{{ nvidia_keycloak_token_url }}"}
+              - {name: CLIENT_ID, value: "{{ nvidia_keycloak_client_id }}"}
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: {drop: [ALL]}
+  shell: |
+    set -euo pipefail
+    printf '%s\n' "$FT_CLIENT_SECRET" |
+      kubectl run keycloak-token-check-$RANDOM -n {{ finetune_api_namespace }} -i --rm --restart=Never --quiet \
+        --image=curlimages/curl:8.10.1 --overrides={{ _overrides | to_json | quote }}
+  args:
+    executable: /bin/bash
+  environment:
+    FT_CLIENT_SECRET: "{{ nvidia_keycloak_client_secret }}"
+  register: keycloak_token_check
+  retries: 5
+  delay: 5
+  until: "'token-ok' in keycloak_token_check.stdout | default('')"
+  changed_when: false
+  no_log: true
+
+- name: Show Keycloak Endpoints
+  debug:
+    msg:
+      - "=============================================================="
+      - "Sign-in: realm {{ keycloak_realm }} of the shared Keycloak, client {{ oidc_client_id }}."
+      - "  Admitted      : groups {{ finetune_allowed_groups | join(', ') }}"
+      - "  Admin console : {{ keycloak_public_url }}/admin/"
+      - "  Issuer        : {{ keycloak_issuer }}"
+      - "=============================================================="

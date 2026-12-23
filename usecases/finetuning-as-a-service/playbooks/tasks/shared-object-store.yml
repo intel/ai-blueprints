@@ -1,0 +1,57 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+###########################################################################
+# This use case's bucket in the platform's shared object store
+#
+# Toolkit Manager runs one S3 object store (SeaweedFS by default) and creates an
+# S3 user scoped to its buckets for each entry of its object_store_consumers
+# setting. This use case does not create its own: the operator adds its entry
+# (user finetuning, bucket finetuning-dataprep, and a secret key they choose) at
+# platform install time and puts the same secret key in finetune-config.cfg
+# (docs/deployment.md, "Platform settings this blueprint needs"). The platform's
+# credentials Secret names only its own consumers, so only the endpoint is read
+# from it.
+#
+# Sets finetune_s3 = {host, port, endpoint (host:port), access_key, secret_key}.
+###########################################################################
+
+- name: Shared Object Store | Read the platform's endpoint
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    name: "{{ finetune_object_store_credentials_secret }}"
+    namespace: "{{ finetune_object_store_namespace }}"
+  register: _finetune_s3_secret
+  no_log: true
+
+- name: Shared Object Store | Fail when it is missing or not set up for this use case
+  fail:
+    msg: |
+      {% if _finetune_s3_secret.resources | length == 0 %}
+      The platform has no object store (Secret {{ finetune_object_store_namespace }}/{{ finetune_object_store_credentials_secret }}).
+      Install it with Toolkit Manager (object_store_backend, on by default).
+      {% else %}
+      finetune_object_store_secret_key is not set in {{ finetune_config_file }}.
+      {% endif %}
+      This use case's S3 user and bucket are an entry of object_store_consumers in
+      the Toolkit Manager environment; see docs/deployment.md, "Platform settings
+      this blueprint needs".
+  when: >-
+    _finetune_s3_secret.resources | length == 0
+    or not (finetune_config.finetune_object_store_secret_key | default('', true))
+
+- name: Shared Object Store | Connection details
+  vars:
+    _url: "{{ (_finetune_s3_secret.resources | first).data.endpoint | b64decode }}"
+    _host: "{{ _url | urlsplit('hostname') }}"
+    _port: "{{ _url | urlsplit('port') | default(443 if (_url | urlsplit('scheme')) == 'https' else 80, true) }}"
+  set_fact:
+    finetune_s3:
+      host: "{{ _host }}"
+      port: "{{ _port | string }}"
+      endpoint: "{{ _host }}:{{ _port }}"
+      secure: "{{ ((_url | urlsplit('scheme')) == 'https') | string | lower }}"
+      access_key: "{{ finetune_config.finetune_object_store_access_key | default(finetune_object_store_access_key, true) }}"
+      secret_key: "{{ finetune_config.finetune_object_store_secret_key }}"
+  no_log: true

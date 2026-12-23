@@ -1,0 +1,100 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+###########################################################################
+# Find the Toolkit Manager checkout that installed this platform
+#
+# This use case is not a Toolkit Manager layer, but it reuses what that checkout
+# provides instead of rebuilding it: model-manager to deploy catalog models, and
+# the platform roles (Keycloak clients, gateway publishing and sign-in).
+#
+# Sets tkm_dir (the checkout) and tkm_env (env/<name>, what TKM_ENV names).
+###########################################################################
+
+- name: Toolkit Manager | Where the checkout is
+  set_fact:
+    tkm_dir: >-
+      {{ (finetune_config.toolkit_manager_dir | default('', true)
+          or lookup('env', 'TOOLKIT_MANAGER_DIR')
+          or (lookup('env', 'HOME') ~ '/toolkit-manager')) | expanduser }}
+
+- name: Toolkit Manager | Look at the checkout
+  find:
+    paths: "{{ tkm_dir }}/env"
+    file_type: directory
+    recurse: false
+  register: _tkm_envs
+
+- name: Toolkit Manager | Check it has model-manager and the platform roles
+  stat:
+    path: "{{ tkm_dir }}/{{ item }}"
+  loop: [model-manager, roles/keycloak, roles/gateway]
+  register: _tkm_parts
+
+- name: Toolkit Manager | Fail when it is not a Toolkit Manager checkout
+  fail:
+    msg: |
+      {{ tkm_dir }} is not the Toolkit Manager checkout that installed this
+      platform (it needs model-manager, roles/ and env/<name>/). Set
+      toolkit_manager_dir in {{ finetune_config_file }}, or TOOLKIT_MANAGER_DIR.
+  when: >-
+    (_tkm_parts.results | rejectattr('stat.exists') | list | length > 0)
+    or (_tkm_envs.files | default([]) | length == 0)
+
+- name: Toolkit Manager | Which environment
+  set_fact:
+    tkm_env: >-
+      {{ finetune_config.toolkit_manager_env | default('', true)
+         or lookup('env', 'TKM_ENV')
+         or ((_tkm_envs.files | map(attribute='path') | map('basename') | list | first)
+             if _tkm_envs.files | length == 1 else '') }}
+
+- name: Toolkit Manager | Fail when the environment is unclear
+  fail:
+    msg: |
+      {{ tkm_dir }}/env has {{ _tkm_envs.files | map(attribute='path') | map('basename') | join(', ') }}
+      {%- if tkm_env %}, not {{ tkm_env }}{% endif %}. Set toolkit_manager_env in
+      {{ finetune_config_file }} (or TKM_ENV) to the one that installed this cluster.
+  when: >-
+    not tkm_env or tkm_env not in (_tkm_envs.files | map(attribute='path') | map('basename') | list)
+
+# The platform's own settings (shipped defaults, then the environment's). Only
+# these keys are read, by a short script rather than as Ansible variables: the
+# files also hold expressions over the platform's own variables (object_store_*
+# and the like), which mean nothing here, and secrets, which must not reach this
+# play's facts or logs.
+- name: Toolkit Manager | Read the platform settings
+  command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -I
+      - -c
+      - |
+        import json, sys, yaml
+        keys = ("base_domain_name", "routing_mode", "gateway_tls_mode", "cluster_distribution")
+        out = {}
+        for path in sys.argv[1:]:
+            try:
+                data = yaml.safe_load(open(path)) or {}
+            except FileNotFoundError:
+                continue
+            out.update({k: data[k] for k in keys if k in data and isinstance(data[k], (str, bool, int))})
+        print(json.dumps(out))
+      - "{{ tkm_dir }}/configs/defaults/global_config.yaml"
+      - "{{ tkm_dir }}/env/{{ tkm_env }}/global_config.yaml"
+  register: _tkm_global
+  changed_when: false
+
+- name: Toolkit Manager | Platform settings the roles read
+  set_fact:
+    tkm_global: "{{ _tkm_global.stdout | from_json }}"
+
+- name: Toolkit Manager | Routing mode
+  set_fact:
+    # subdomain: this use case on a host of its own; path: under the apex host.
+    finetune_routing_mode: "{{ tkm_global.routing_mode | default('subdomain') }}"
+
+# In path mode Toolkit Manager serves Keycloak under <base domain>/keycloak.
+- name: Toolkit Manager | Keycloak path
+  set_fact:
+    keycloak_relative_path: "{{ '/keycloak' if finetune_routing_mode == 'path' else '' }}"

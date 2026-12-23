@@ -1,0 +1,335 @@
+# Copyright (C) 2024-2025 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+###########################################################################
+# Deploy Data Preparation Service
+###########################################################################
+
+###########################################################################
+# Deploy Infrastructure
+###########################################################################
+# The database and the bucket are the platform's (Toolkit Manager's shared
+# PostgreSQL and object store), read in tasks/shared-postgres.yml and
+# tasks/shared-object-store.yml. Only the Celery broker is this use case's own:
+# the platform has no shared Redis.
+- name: Deploy DataPrep Redis
+  shell: |
+    helm upgrade --install dataprep-redis {{ dataprep_source_path }}/helmcharts/redis-broker \
+      --namespace {{ dataprep_namespace }} \
+      --set networkPolicy.ambientMesh={{ (finetune_namespace_labels['istio.io/dataplane-mode'] | default('')) == 'ambient' }} \
+      --set persistence.enabled=true \
+      --set persistence.storageClass={{ finetune_persistence_storage_class }} \
+      --set persistence.size={{ dataprep_redis_storage_size }} \
+      --wait --timeout 10m
+  run_once: true
+
+###########################################################################
+# Deploy DataPrep Application
+###########################################################################
+- name: Create MinIO Credentials Secret (required by the data-prep-backend chart and the Celery worker)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: minio-credentials
+        namespace: "{{ dataprep_namespace }}"
+      type: Opaque
+      stringData:
+        access-key: "{{ finetune_s3.access_key }}"
+        secret-key: "{{ finetune_s3.secret_key }}"
+  run_once: true
+  no_log: true
+
+- name: Create MinIO Credentials Secret in Inference Namespace (read by a deployed model's adapter fetch)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: "{{ finetune_inference_minio_secret }}"
+        namespace: "{{ finetune_inference_namespace }}"
+      type: Opaque
+      stringData:
+        MINIO_HOST: "{{ finetune_s3.host }}"
+        MINIO_PORT: "{{ finetune_s3.port }}"
+        MINIO_ACCESS_KEY: "{{ finetune_s3.access_key }}"
+        MINIO_SECRET_KEY: "{{ finetune_s3.secret_key }}"
+        MINIO_SECURE: "{{ finetune_s3.secure }}"
+  run_once: true
+  no_log: true
+
+- name: Create PostgreSQL Credentials Secret (required by the data-prep-backend chart and the Celery worker)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: postgres-credentials
+        namespace: "{{ dataprep_namespace }}"
+      type: Opaque
+      stringData:
+        password: "{{ finetune_db.dataprep.password }}"
+  run_once: true
+  no_log: true
+
+- name: Create Data Prep ConfigMap
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: dataprep-config
+        namespace: "{{ dataprep_namespace }}"
+      data:
+        HOST: "0.0.0.0"
+        PORT: "{{ dataprep_service_port }}"
+        DB_HOST: "{{ finetune_db.dataprep.host }}"
+        DB_PORT: "{{ finetune_db.dataprep.port }}"
+        DB_NAME: "{{ finetune_db.dataprep.database }}"
+        DB_USER: "{{ finetune_db.dataprep.username }}"
+        DB_POOL_SIZE: "10"
+        DB_MAX_OVERFLOW: "20"
+        DB_POOL_RECYCLE: "3600"
+        CELERY_BROKER_URL: "redis://dataprep-redis-redis.{{ dataprep_namespace }}.svc.cluster.local:{{ dataprep_redis_port }}/0"
+        CELERY_RESULT_BACKEND: "redis://dataprep-redis-redis.{{ dataprep_namespace }}.svc.cluster.local:{{ dataprep_redis_port }}/0"
+        MINIO_ENDPOINT: "{{ finetune_s3.endpoint }}"
+        MINIO_BUCKET_NAME: "{{ dataprep_minio_bucket }}"
+        MINIO_ACCESS_KEY: "{{ finetune_s3.access_key }}"
+        MINIO_SECURE: "{{ finetune_s3.secure }}"
+        MINIO_REGION: "{{ finetune_minio_region }}"
+        MINIO_CERT_VERIFY: "false"
+        # Q&A generation calls the platform's LiteLLM
+        LLM_API_BASE: "{{ genai_gateway_url }}/v1"
+        LLM_MODEL_ID: "{{ dataprep_llm_model_name }}"
+        # LiteLLM gateway model registry, used by the Langfuse import model filter
+        GENAI_GATEWAY_URL: "{{ genai_gateway_url }}"
+  run_once: true
+
+- name: Create Data Prep Secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: dataprep-secret
+        namespace: "{{ dataprep_namespace }}"
+      type: Opaque
+      stringData:
+        DB_PASSWORD: "{{ finetune_db.dataprep.password }}"
+        MINIO_SECRET_KEY: "{{ finetune_s3.secret_key }}"
+        LLM_API_KEY: "{{ dataprep_llm_api_key }}"
+        LITELLM_MASTER_KEY: "{{ litellm_master_key | default('') }}"
+  run_once: true
+  no_log: true
+
+# Keys and tokens for the backend only. The chart loads this Secret with envFrom,
+# so none of these values appear in the Deployment or Pod spec.
+- name: Create Data Prep Backend Secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: data-prep-backend-secret
+        namespace: "{{ dataprep_namespace }}"
+      type: Opaque
+      stringData:
+        LLM_API_KEY: "{{ dataprep_llm_api_key }}"
+        LANGFUSE_SECRET_KEY: "{{ langfuse_secret_key | default('') }}"
+        # "publicKey:secretKey" pairs, see the comments on the env list below.
+        LANGFUSE_PROJECT_KEYS: "{{ langfuse_project_keys | default('') }}"
+        LANGFUSE_ORG_KEYS: "{{ langfuse_org_keys | default('') }}"
+        LITELLM_MASTER_KEY: "{{ litellm_master_key | default('') }}"
+        # Verifies the per-job token training pods present on the files routes.
+        FILES_JOB_TOKEN_SECRET: "{{ files_job_token_secret }}"
+  run_once: true
+  no_log: true
+
+- name: Build Data Prep Helm env overrides
+  set_fact:
+    dataprep_backend_env:
+      - { name: "HOST", value: "0.0.0.0" }
+      - { name: "PORT", value: "{{ dataprep_service_port }}" }
+      - { name: "API_BASE_PATH", value: "{{ dataprep_base_path }}/dataprep" }
+      - { name: "ROOT_PATH", value: "{{ dataprep_base_path }}/dataprep" }
+      - { name: "MINIO_ENDPOINT", value: "{{ finetune_s3.endpoint }}" }
+      # MINIO_ACCESS_KEY, MINIO_SECRET_KEY and DB_PASSWORD are NOT listed here:
+      # the chart injects them from minio-credentials / postgres-credentials
+      # (secretEnv). Listing them as well emitted each name twice, which made
+      # Kubernetes reject the Deployment patch and left the release "failed",
+      # with the plaintext copy winning on the pods that did start.
+      - { name: "MINIO_BUCKET_NAME", value: "{{ dataprep_minio_bucket }}" }
+      - { name: "MINIO_SECURE", value: "{{ finetune_s3.secure }}" }
+      - { name: "MINIO_REGION", value: "{{ finetune_minio_region }}" }
+      - { name: "MINIO_CERT_VERIFY", value: "false" }
+      - { name: "DB_HOST", value: "{{ finetune_db.dataprep.host }}" }
+      - { name: "DB_PORT", value: "{{ finetune_db.dataprep.port }}" }
+      - { name: "DB_NAME", value: "{{ finetune_db.dataprep.database }}" }
+      - { name: "DB_USER", value: "{{ finetune_db.dataprep.username }}" }
+      - { name: "DB_POOL_SIZE", value: "10" }
+      - { name: "DB_MAX_OVERFLOW", value: "20" }
+      - { name: "DB_POOL_RECYCLE", value: "3600" }
+      - { name: "CELERY_BROKER_URL", value: "redis://dataprep-redis-redis.{{ dataprep_namespace }}.svc.cluster.local:{{ dataprep_redis_port }}/0" }
+      - { name: "CELERY_RESULT_BACKEND", value: "redis://dataprep-redis-redis.{{ dataprep_namespace }}.svc.cluster.local:{{ dataprep_redis_port }}/0" }
+      - { name: "LLM_API_BASE", value: "{{ genai_gateway_url }}/v1" }
+      - { name: "LLM_MODEL_ID", value: "{{ dataprep_llm_model_name }}" }
+      # LLM_API_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_PROJECT_KEYS, LANGFUSE_ORG_KEYS,
+      # LITELLM_MASTER_KEY and FILES_JOB_TOKEN_SECRET come from
+      # data-prep-backend-secret (envFromSecret), not from this list.
+      - { name: "LANGFUSE_URL", value: "{{ langfuse_url }}" }
+      # Default project for the trace import page. Langfuse API keys are
+      # project-scoped, so this key (with LANGFUSE_SECRET_KEY) also decides which
+      # project it opens on.
+      - { name: "LANGFUSE_PUBLIC_KEY", value: "{{ langfuse_public_key | default('') }}" }
+      # LANGFUSE_PROJECT_KEYS: extra projects for the import page's project
+      # dropdown, as "publicKey:secretKey" pairs separated by commas. Each
+      # project's id and name are read back from Langfuse, so only keys go there.
+      # LANGFUSE_ORG_KEYS: organization-scoped key pairs, same form, one per
+      # organization. These are what make the dropdown reflect Langfuse itself: a
+      # project key only ever sees its own project, so without an organization key
+      # a project created after deployment never appears. Create one in Langfuse
+      # under Organization settings -> API Keys (the org key cannot read traces,
+      # only list projects and manage their keys).
+      # Whether a project discovered through an organization key gets a project
+      # key minted for it on first import — without this it is listed but not
+      # readable, and each new project needs a config change plus a redeploy.
+      # Only takes effect when LANGFUSE_ORG_KEYS is set.
+      - { name: "LANGFUSE_AUTO_PROVISION_PROJECT_KEYS", value: "{{ langfuse_auto_provision_project_keys | default('true') }}" }
+      # Caps on the annotation lookups behind the score / queue filters. Scores
+      # can't be queried by trace, so they are walked; raise these only if a
+      # project has more annotations than fit in one scan.
+      - { name: "LANGFUSE_MAX_SCORES_PER_SCAN", value: "{{ langfuse_max_scores_per_scan | default(10000) }}" }
+      - { name: "LANGFUSE_MAX_QUEUE_ITEMS_PER_SCAN", value: "{{ langfuse_max_queue_items_per_scan | default(10000) }}" }
+      # LiteLLM gateway: restricts the Langfuse import model filter to deployed
+      # models. Without the master key the filter degrades to "models seen in
+      # traces" instead of failing.
+      - { name: "GENAI_GATEWAY_URL", value: "{{ genai_gateway_url }}" }
+      - { name: "ALLOWED_ORIGINS", value: "https://{{ finetune_host }}" }
+  run_once: true
+  no_log: true
+
+- name: Deploy Data Prep Backend Helm Chart
+  shell: |
+    helm upgrade --install data-prep-backend {{ dataprep_source_path }}/helmcharts/data-prep-backend \
+      --namespace {{ dataprep_namespace }} \
+      --set replicaCount={{ dataprep_replica_count | int }} \
+      --set image.repository={{ dataprep_image_repository }} \
+      --set image.tag={{ dataprep_image_tag }} \
+      --set image.pullPolicy={{ dataprep_image_pull_policy }} \
+      --set service.port={{ dataprep_service_port | int }} \
+      --set service.targetPort={{ dataprep_service_port | int }} \
+      --set networkPolicy.ambientMesh={{ (finetune_namespace_labels['istio.io/dataplane-mode'] | default('')) == 'ambient' }} \
+      --set-string networkPolicy.ingress.gateway.name={{ platform_gateway_name | quote }} \
+      --set-string networkPolicy.ingress.gateway.namespace={{ platform_gateway_namespace | quote }} \
+      --set-string networkPolicy.ingress.gateway.controllerNamespace={{ platform_gateway_namespace | quote }} \
+      --set-json 'networkPolicy.ingress.fromNamespaces={{ [finetune_api_namespace, finetune_engine_namespace, finetune_engine_train_namespace] | to_json }}' \
+        --set-json env='{{ dataprep_backend_env | to_json }}' \
+        --set envFromSecret=data-prep-backend-secret \
+        --force \
+      --wait --timeout 10m
+  run_once: true
+  no_log: true
+
+###########################################################################
+# Deploy Celery Workers
+###########################################################################
+- name: Create Celery Worker Deployment
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: dataprep-celery-worker
+        namespace: "{{ dataprep_namespace }}"
+        labels:
+          app: dataprep-celery-worker
+          component: worker
+      spec:
+        replicas: "{{ dataprep_celery_replica_count }}"
+        selector:
+          matchLabels:
+            app: dataprep-celery-worker
+        template:
+          metadata:
+            labels:
+              app: dataprep-celery-worker
+              component: worker
+          spec:
+            # Pod Security "restricted": the namespace may carry it (Toolkit
+            # Manager labels a shared database's consumer namespace).
+            automountServiceAccountToken: false
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 1000      # appuser in the image
+              runAsGroup: 1000
+              fsGroup: 1000
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+            - name: celery-worker
+              image: "{{ dataprep_celery_image_repository }}:{{ dataprep_celery_image_tag }}"
+              imagePullPolicy: "{{ dataprep_image_pull_policy }}"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              command: ["celery"]
+              args:
+                - "-A"
+                - "core.celery.celery_config"
+                - "worker"
+                - "--loglevel=info"
+                - "--queues=dataprep_queue"
+                - "--concurrency={{ dataprep_celery_concurrency }}"
+              envFrom:
+              - configMapRef:
+                  name: dataprep-config
+              - secretRef:
+                  name: dataprep-secret
+              env:
+                # Threads per conversion: the worker's cores split between its
+                # concurrent tasks, so they do not fight over the CPU limit.
+                - name: DOCLING_NUM_THREADS
+                  value: "{{ [(dataprep_celery_cpu_limit | int) // (dataprep_celery_concurrency | int), 1] | max }}"
+              resources:
+                requests:
+                  cpu: "{{ dataprep_celery_cpu_request }}"
+                  memory: "{{ dataprep_celery_memory_request }}"
+                limits:
+                  cpu: "{{ dataprep_celery_cpu_limit }}"
+                  memory: "{{ dataprep_celery_memory_limit }}"
+  when: dataprep_celery_enabled | bool
+  run_once: true
+
+- name: Restart Celery Worker Deployment to pick latest config
+  shell: |
+    kubectl rollout restart deployment/dataprep-celery-worker -n {{ dataprep_namespace }}
+  when: dataprep_celery_enabled | bool
+  run_once: true
+
+# The Celery worker above is restarted unconditionally; the backend is not, so it
+# needs the same nudge the other components get. Set by build-images.yml, and only
+# when the image was actually rebuilt in this run -- see the comment there: the
+# `latest` tag makes a rebuild invisible to `helm upgrade`, so without this the
+# code that was just built never reaches a pod.
+- name: Restart the Data Prep Backend to Pick Up the Rebuilt Image
+  shell: |
+    kubectl rollout restart deployment/{{ dataprep_name }} \
+      --namespace={{ dataprep_namespace }}
+  when: finetune_images_rebuilt | default(false) | bool
+  run_once: true
+
+- name: Wait for Data Prep Services to be Ready
+  shell: |
+    kubectl rollout status deployment/{{ dataprep_name }} \
+      --namespace={{ dataprep_namespace }} \
+      --timeout=300s
+  run_once: true
