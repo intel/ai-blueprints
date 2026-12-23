@@ -1,0 +1,7 @@
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+.files/
+.chainlit/translations/
+.pytest_cache/
+.ruff_cache/

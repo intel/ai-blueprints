@@ -1,0 +1,107 @@
+###############################################################################
+# Default values for the photo-qa-agent Helm chart.
+#
+# This chart deploys NO models. The app reaches both Layer 1 encoders and every
+# answering model by name through agent.llm.baseUrl (Intel Inference Toolkit
+# LiteLLM by default); each name must be registered there.
+###############################################################################
+
+agent:
+  image:
+    repository: photo-qa-agent
+    tag: ""               # empty = chart appVersion; deploy.sh sets the tag it built
+    pullPolicy: IfNotPresent
+
+  # Keep at 1: Chainlit holds each chat in one process over a websocket, so
+  # more replicas would need session affinity on the route.
+  replicaCount: 1
+
+  # --- LiteLLM (OpenAI-compatible) --------------------------------------------
+  llm:
+    baseUrl: "http://litellm.litellm.svc.cluster.local:4000/v1"   # Intel Inference Toolkit LiteLLM
+    apiKey: ""            # REQUIRED — injected into the Secret (LiteLLM virtual key recommended)
+    verifySsl: true       # only matters for an https baseUrl
+    requestTimeout: 900   # seconds per answer; CPU vision is slow
+
+  # --- Layer 1: the two embedding classifiers ---------------------------------
+  # bge-base-en is the Inference Toolkit catalog name for BAAI/bge-base-en-v1.5.
+  router:
+    default: "bge"                              # bge | qwen
+    bgeModel: "bge-base-en"
+    qwenModel: "qwen3-embedding-0-6b"
+    bgeThreshold: 0.5
+    qwenThreshold: 0.5
+    qwenQueryPrefix: ""
+    classifierTimeout: 10
+    fitTimeout: 120
+
+  # --- Layer 2: CATEGORY=model|fallback;…  (empty = built-in mapping) -------
+  categoryModels: ""
+  vlmBackends: "qwen3-vl-2b,internvl3-2b"
+  embedBackends: "qwen3-vl-embedding-2b"
+
+  generation:
+    maxTokens: 512
+    temperature: 0.2
+    imageMaxPx: 1024
+    keepImageTurns: 1
+    maxHistoryMessages: 12
+
+  telemetry:
+    vllmMetricsUrls: ""   # name=http://host:port/metrics,…
+    machineSpecs: ""
+
+  # Sign-in. Empty password = open UI. authSecret signs the session cookies;
+  # deploy.sh generates one when a password is set.
+  ui:
+    username: "demo"
+    password: ""
+    authSecret: ""
+
+  port: 8084
+
+  # Cluster-internal traffic must bypass the corporate proxy
+  noProxy: "localhost,127.0.0.1,.svc,.svc.cluster.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
+  resources:
+    requests:
+      cpu: "250m"
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+  # Pin the pod to a node (used when the image only exists in one node's
+  # containerd, e.g. built locally with nerdctl). Empty = schedule anywhere.
+  nodeSelector: {}
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Service exposure. type: ClusterIP (default), NodePort, or LoadBalancer.
+service:
+  type: ClusterIP
+  nodePort: ""
+
+# ---------------------------------------------------------------------------
+# HTTPRoute (Envoy Gateway / Gateway API)
+# The platform exposes services through the shared Envoy Gateway 'eg-gateway'
+# (namespace envoy-gateway-system); TLS is terminated there with the wildcard
+# *.<base_domain_name> certificate, so the chart needs no TLS secret.
+# ---------------------------------------------------------------------------
+httpRoute:
+  enabled: false
+  host: ""            # e.g. photo-qa-agent.solutions.ai
+  # Answers stream over the Chainlit websocket and a CPU vision turn can run
+  # for minutes — keep the per-request timeout at least REQUEST_TIMEOUT.
+  timeout: "900s"
+  gateway:
+    name: eg-gateway
+    namespace: envoy-gateway-system
+    sectionName: https
+  # The gateway-wide SecurityPolicy validates a LiteLLM key on every request;
+  # browsers can't send one, so by default the chart opts this route out. The
+  # app's own auth is agent.ui.password (Chainlit sign-in).
+  bypassGatewayAuth: true
