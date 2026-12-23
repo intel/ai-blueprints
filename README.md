@@ -59,7 +59,7 @@ cluster (most endpoints are auto-discovered), and deploy.
 │                     │                                                │
 │  Toolkit Manager — installs the stack (deploy first)                 │
 │  Inference Toolkit : LiteLLM │ LLM models (vLLM) │ Langfuse          │
-│  Agent Toolkit     : Redis │ Agent Sandbox │ KubeRay (optional)      │
+│  Agent Toolkit     : Redis │ pgvector │ Agent Sandbox │ KubeRay      │
 │  platform          : Istio ambient (STRICT mTLS) │ Grafana / OTel    │
 └────────────────────┼─────────────────────────────────────────────────┘
                      │  routes traffic in; blueprints call LiteLLM,
@@ -74,6 +74,7 @@ cluster (most endpoints are auto-discovered), and deploy.
       │   • deep-research-agent      │
       │   • ptp-sync-rca (SMO + vDU) │
       │   • unified-decision-gate    │
+      │   • knowledge-assistant      │
       │   • (your use case here)     │
       └──────────────────────────────┘
 ```
@@ -127,7 +128,7 @@ in-cluster service URLs.
 
 | Deployment mode | Requires |
 |---|---|
-| **Kubernetes** (cluster) | `kubectl`, `helm`, a kubeconfig with access to the Intel® Agent Toolkit cluster (`env/local/kubeconfig.yaml` in your Toolkit Manager checkout), and `nerdctl` (present on containerd clusters — the default) **or** `docker`. That's it: each `deploy.sh` builds the use case's image into the cluster's containerd `k8s.io` namespace (so the kubelet uses it with `pullPolicy: IfNotPresent`). On containerd, `nerdctl build` needs `buildkitd` — **the deploy installs and starts it for you** (see below); you don't set it up by hand. |
+| **Kubernetes** (cluster) | `kubectl`, `helm`, a kubeconfig with access to the Intel® Agent Toolkit cluster (`env/local/kubeconfig.yaml` in your Toolkit Manager checkout), and `nerdctl` (for containerd clusters, the default; [install it](#installing-nerdctl) if it's missing) **or** `docker`. That's it: each `deploy.sh` builds the use case's image into the cluster's containerd `k8s.io` namespace (so the kubelet uses it with `pullPolicy: IfNotPresent`). On containerd, `nerdctl build` needs `buildkitd` — **the deploy installs and starts it for you** (see below); you don't set it up by hand. |
 | **Docker** (local dev) | Docker Engine 24+ with Docker Compose v2, and a reachable LLM endpoint (e.g. `https://litellm.<base_domain_name>/v1` + a LiteLLM key) |
 
 > **Building images (automatic).** Blueprints ship with local (`:latest`) image
@@ -135,6 +136,33 @@ in-cluster service URLs.
 > runs [`scripts/ensure-image-builder.sh`](scripts/ensure-image-builder.sh), which
 > installs and starts `buildkitd` if it isn't already running and pre-stages base
 > images (so builds also work behind a corporate proxy).
+
+#### Installing nerdctl
+
+Toolkit Manager doesn't install nerdctl. On the node where you run `deploy.sh`
+(the one with containerd), install the binary from the latest release. Export
+`http_proxy`/`https_proxy` first if the node is behind a proxy, and use
+`linux-arm64` in the file name on ARM:
+
+```bash
+# Latest version, read from the release redirect (the GitHub API often returns 403
+# behind a shared proxy IP because of its unauthenticated rate limit)
+VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/containerd/nerdctl/releases/latest | sed 's#.*/tag/v##')
+echo "$VER"   # e.g. 2.x.y; if it prints a URL or nothing, set VER by hand from the releases page
+
+curl -fsSLO "https://github.com/containerd/nerdctl/releases/download/v${VER}/nerdctl-${VER}-linux-amd64.tar.gz"
+sudo tar -C /usr/local/bin -xzf "nerdctl-${VER}-linux-amd64.tar.gz" nerdctl
+rm "nerdctl-${VER}-linux-amd64.tar.gz"
+
+sudo nerdctl --namespace k8s.io images | head   # lists the cluster's images
+```
+
+- **BuildKit is not needed here:** `deploy.sh` installs and starts `buildkitd` itself (see above).
+- **`sudo: nerdctl: command not found`:** sudo's `secure_path` doesn't include
+  `/usr/local/bin`. Link it: `sudo ln -s /usr/local/bin/nerdctl /usr/bin/nerdctl`.
+- **Download returns 403:** the proxy blocks GitHub downloads. Download the
+  tarball on another machine from the
+  [releases page](https://github.com/containerd/nerdctl/releases) and copy it to the node.
 
 ---
 
@@ -148,6 +176,7 @@ in-cluster service URLs.
 | [customer-support-agent](usecases/customer-support-agent/) | Intel® Agent Toolkit | E-commerce support agent with 40 tools over a SQLite demo DB, RediSearch long-term memory (`bge-base-en` embeddings) and parallel tool execution; **no user auth**, host `customer-support-agent.<base>` | 8501 (Streamlit UI), 8502 (API) | [README](usecases/customer-support-agent/README.md) |
 | [deep-research-agent](usecases/deep-research-agent/) | Intel® Agent Toolkit | Autonomous web-research agent (LangGraph) that searches the web (Tavily key required), scores sources and writes a cited report, streamed over SSE; host `deep-research-agent.<base>` (+ optional `-dashboard`) | 8081 (UI + API), 8082 (dashboard) | [README](usecases/deep-research-agent/README.md) |
 | [ptp-sync-rca](usecases/ptp-sync-rca/) | Intel® Agent Toolkit | Root-cause reports for PTP-synchronised RAN base stations, in two halves that `--mode` picks. `--mode kubernetes` deploys the SMO half: the receiver and RCA analyst over LiteLLM (team notes + optional Enterprise RAG), the incident wall, the ssh tunnel to the station and the lab. `--mode docker` deploys the vDU half on the station: a deterministic detector over the `ptp4l`/`phc2sys` logs, read-only diagnostics over MCP, and a small evidence model. **A simulated station is the default**, so no PTP hardware is needed; `PTP_SIMULATION=false` / `NP_SIMULATE=false` for a real one | SMO: 8090 (receiver), 8092 (wall), 8084 (lab), by port-forward; vDU: 8081 (station), 8083 (tools), loopback only | [README](usecases/ptp-sync-rca/README.md) |
+| [knowledge-assistant](usecases/knowledge-assistant/) | Intel® Agent Toolkit | Knowledge assistant that answers from an internal knowledge base (RAG over the shared pgvector, documents embedded with `bge-base-en`; bring your own PDF/Word/Markdown/HTML files) and the web (Brave Search MCP, optional `BRAVE_API_KEY`), both as MCP sidecars; Redis memory; host `knowledge-assistant.<base>` | 8090 (DevUI) | [README](usecases/knowledge-assistant/README.md) |
 | [unified-decision-gate](usecases/unified-decision-gate/) | Intel® Agent Toolkit | A fast System-1 decision model (Qwen3-0.6B on vLLM `/v1/systemone`, deployed by Model Manager) in front of an LLM agent: it answers what it is sure of with no LLM call and sends the rest to the agent; banking assistant + FastMCP tools as the example; needs the `qwen3-0-6b-system1` catalog model | 8090 (gate: chat completions + DevUI) | [README](usecases/unified-decision-gate/README.md) |
 
 > **Categories** group blueprints by the primary capability they demonstrate
@@ -291,7 +320,9 @@ and warns if the namespace is not yet in `litellm_allowed_namespaces`.
     │       ├── docker-compose.yml # feed, tool server, station, evidence model
     │       ├── examples/
     │       └── src/           # pipeline/ (stdlib Python, both halves), Dockerfile, run.sh
-    └── unified-decision-gate/  # System-1 gate in front of the banking agent
+    ├── unified-decision-gate/  # System-1 gate in front of the banking agent
+    │   └── ...
+    └── knowledge-assistant/   # RAG (pgvector) + Brave web search MCP sidecars
         └── ...
 ```
 
@@ -323,7 +354,7 @@ use case README.
 
 - **Demo-level authentication only.** Where a blueprint has auth, it is a single
   shared token: a bearer token generated at deploy time for coding-agent-maf,
-  banking-assistant and coding-agent, and optional `API_KEYS` for
+  banking-assistant, knowledge-assistant and coding-agent, and optional `API_KEYS` for
   deep-research-agent. **customer-support-agent has no authentication at all.**
   There is no user management, SSO, role-based access, rate limiting, or audit logging.
 - **Banking assistant has no per-user authorization.** Any caller can query any

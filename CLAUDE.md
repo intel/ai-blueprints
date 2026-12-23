@@ -43,6 +43,7 @@ Current use cases (directory = namespace; host in parentheses):
 
 `usecases/ptp-sync-rca/deploy.sh` carries `# deploy-modes: docker kubernetes`, so the dispatcher runs it with
 `--mode` in every mode (Docker included); it hands over to the half for that mode.
+- `knowledge-assistant` (`knowledge-assistant.<base>`): two MCP sidecars, a knowledge/RAG server over the shared pgvector (secret `pgvector/pgvector-credentials`, needs `pgvector_enabled`; `bge-base-en` embeddings, documents from `src/docs/` or an optional PVC) and the Brave Search MCP server (`BRAVE_API_KEY`; web search is off without it); Redis memory. `KNOWLEDGE_MODEL_NAME` overrides `MODEL_NAME` for it alone.
 - `unified-decision-gate` (`unified-decision-gate.<base>`): a gate container (the pod's front door on 8090) in front of the banking agent + FastMCP sidecar. It reads System-1, the Model Manager catalog model `qwen3-0-6b-system1` (Qwen3-0.6B on vLLM 0.32.0 with `--logprobs-mode raw_logprobs`), over `POST /v1/systemone` on the inference AI gateway (`ai-gateway.envoy-gateway-system`), not through LiteLLM. Shadow mode is the default.
 
 `customer-support-agent` and `deep-research-agent` read `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL`. Their
@@ -55,6 +56,7 @@ deploy.sh maps the dispatcher's `OPENAI_BASE_URL`/`OPENAI_API_KEY`/`MODEL_NAME` 
 | LiteLLM (OpenAI API) | `http://litellm.litellm.svc.cluster.local:4000/v1` (external `https://litellm.<base>/v1`) | Secret `litellm/litellm-master-key` key `master_key`; prefer virtual keys (`/key/generate`) |
 | Langfuse | `http://langfuse-web.langfuse.svc.cluster.local:3000` (UI `https://langfuse.<base>`) | Secret `langfuse/langfuse-secrets` keys `public_key`, `secret_key`, `admin_email`, `admin_password` |
 | Redis Stack | `redis-stack-server.redis.svc.cluster.local:6379` (auth required) | Secret `redis/redis-stack-server-credentials` key `REDIS_URL` |
+| pgvector (PostgreSQL 16) | `pgvector.pgvector.svc.cluster.local:5432`, database `agentdb` (`pgvector_enabled`) | Secret `pgvector/pgvector-credentials` key `DATABASE_URL` |
 | Agent Sandbox router | `http://sandbox-router-svc.agent-sandbox-system.svc.cluster.local:8080` | Secret `agent-sandbox-system/sandbox-router-auth` key `ROUTER_AUTH_TOKEN` (Bearer) |
 | Sandbox resources | SandboxTemplate `python-sandbox-template`, SandboxWarmPool `python-pool` | CRDs `extensions.agents.x-k8s.io/v1beta1`, `agents.x-k8s.io` |
 | Gateway | Gateway `eg-gateway`, ns `envoy-gateway-system`, listener `https` = `*.<base_domain_name>` | wildcard TLS terminated at the gateway |

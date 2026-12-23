@@ -12,6 +12,7 @@
 # Platform contract (see docs/endpoints-reference.md):
 #   LiteLLM   litellm.litellm.svc:4000         Secret litellm/litellm-master-key   (master_key)
 #   Langfuse  langfuse-web.langfuse.svc:3000   Secret langfuse/langfuse-secrets    (public_key, secret_key)
+#   pgvector  pgvector.pgvector.svc:5432       Secret pgvector/pgvector-credentials (DATABASE_URL)
 #   Gateway   eg-gateway (envoy-gateway-system), listener https = *.<base_domain_name>
 #   Mesh      Istio ambient + STRICT mTLS; LiteLLM AuthorizationPolicy litellm/litellm-ingress
 # =============================================================================
@@ -65,6 +66,17 @@ tm_discover_langfuse() {
   fi
   if [[ -n "${LANGFUSE_PUBLIC_KEY:-}" && -n "${LANGFUSE_SECRET_KEY:-}" ]]; then
     LANGFUSE_HOST="${LANGFUSE_HOST:-${TM_LANGFUSE_URL}}"
+  fi
+  return 0
+}
+
+# PGVECTOR_URL <- DATABASE_URL from pgvector/pgvector-credentials (the shared
+# PostgreSQL + pgvector the agent-toolkit deploys when pgvector_enabled).
+tm_discover_pgvector() {
+  [[ -z "${PGVECTOR_URL:-}" ]] || return 0
+  PGVECTOR_URL="$(tm_secret_value "${PGVECTOR_NAMESPACE:-pgvector}" pgvector-credentials DATABASE_URL)"
+  if [[ -n "${PGVECTOR_URL}" ]]; then
+    success "Auto-discovered pgvector DATABASE_URL (${PGVECTOR_NAMESPACE:-pgvector}/pgvector-credentials)."
   fi
   return 0
 }

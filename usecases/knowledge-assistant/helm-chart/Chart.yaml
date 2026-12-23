@@ -1,0 +1,21 @@
+apiVersion: v2
+name: knowledge-assistant
+description: Knowledge Assistant agent with an internal RAG (knowledge) MCP sidecar over pgvector, a Brave Search web MCP sidecar, DevUI, and Redis memory
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords:
+  - agent
+  - knowledge
+  - rag
+  - vector-search
+  - pgvector
+  - mcp
+  - brave-search
+  - redis
+  - devui
+maintainers:
+  - name: knowledge-assistant
+
+# No sub-chart dependencies — Redis and pgvector are shared Intel Agent Toolkit
+# services (namespaces 'redis' and 'pgvector'). Set redisUrl / pgvector.url.

@@ -47,6 +47,7 @@ litellm_allowed_namespaces:
   - coding-agent-maf        # blueprint namespaces
   - banking-assistant
   - unified-decision-gate
+  - knowledge-assistant
 ```
 
 Other switches in `config.agent-toolkit.yaml` that blueprints rely on:
@@ -57,7 +58,8 @@ Other switches in `config.agent-toolkit.yaml` that blueprints rely on:
 | `agent_sandbox_enabled` | code execution (coding-agent-maf) |
 | `kuberay_enabled` | optional Ray parallel execution |
 | `llm_services_autodeploy_models` | the model(s) to serve — default `["qwen2-5-coder-14b"]` |
-| `pgvector_enabled`, `openshell_enabled`, `guardrails_enabled`, `hybrid_router_enabled` | not required by the shipped blueprints |
+| `pgvector_enabled` (default `true`) | the vector store (knowledge-assistant) |
+| `openshell_enabled`, `guardrails_enabled`, `hybrid_router_enabled` | not required by the shipped blueprints |
 
 Then install:
 
@@ -81,6 +83,7 @@ Run these before deploying a blueprint — each should show `Running`/`Ready` po
 | **An LLM model** (tool-calling capable) | all blueprints | models `curl` below |
 | **Envoy Gateway** (`eg-gateway`) | external access | `kubectl get pods,gateway -n envoy-gateway-system` |
 | **Redis** | conversational memory | `kubectl get pods -n redis` |
+| **pgvector** | vector store (knowledge-assistant) | `kubectl get pods -n pgvector` |
 | **Agent Sandbox** (controller + router) | code-execution blueprints (coding-agent-maf) | `kubectl get pods -n agent-sandbox-system` |
 | **Langfuse** (optional) | tracing | `kubectl get pods -n langfuse` |
 

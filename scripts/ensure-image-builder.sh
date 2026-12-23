@@ -10,8 +10,13 @@
 # namespace), and pre-stages each Dockerfile's base image via the containerd
 # daemon (proxy-aware) so builds also work behind a proxy.
 #
+# buildkitd gets the runc binary that containerd's own config uses (BinaryName),
+# so RUN steps work on clusters where runc is not on containerd's PATH (e.g.
+# Kubespray's /usr/local/bin/runc). It is written to BUILDKITD_CONFIG.
+#
 # Env: BUILDKIT_VERSION, SKIP_BUILDER_BOOTSTRAP=true, CONTAINER_TOOL,
-#      http(s)_proxy / no_proxy.
+#      RUNC_PATH (override the detected runc), BUILDKITD_CONFIG
+#      (default /etc/buildkit/ai-blueprints.toml), http(s)_proxy / no_proxy.
 # =============================================================================
 set -euo pipefail
 
@@ -51,18 +56,83 @@ if ! command -v buildkitd &>/dev/null && [[ ! -x /usr/local/bin/buildkitd ]]; th
   success "Installed buildkit to /usr/local/bin."
 fi
 
-# Start buildkitd if not running.
-if pgrep -x buildkitd >/dev/null 2>&1; then
-  info "buildkitd already running."
+# The runc binary containerd runs containers with. Kubernetes installers often put
+# it off containerd's PATH and set BinaryName in containerd's config instead; the
+# buildkit containerd worker asks for plain "runc" unless told otherwise, which
+# fails RUN steps with 'exec: "runc": executable file not found in $PATH'.
+detect_runc() {
+  local path="${RUNC_PATH:-}" f line
+  if [[ -z "${path}" ]]; then
+    # First BinaryName ending in "runc" (other runtimes, e.g. kata, may be listed too).
+    for f in /etc/containerd/config.toml /etc/containerd/conf.d/*.toml; do
+      ${SUDO} test -r "$f" 2>/dev/null || continue
+      while IFS= read -r line; do
+        [[ "${line}" == *runc ]] && { path="${line}"; break; }
+      done < <(${SUDO} sed -n 's/^[[:space:]]*BinaryName[[:space:]]*=[[:space:]]*["'"'"']\([^"'"'"']*\)["'"'"'].*/\1/p' "$f")
+      [[ -n "${path}" ]] && break
+    done
+  fi
+  # A bare name (e.g. "runc") or nothing in the config: look on the usual paths.
+  if [[ -z "${path}" || "${path}" != /* ]]; then
+    path=""
+    for f in /usr/local/bin/runc /usr/local/sbin/runc /usr/bin/runc /usr/sbin/runc /bin/runc; do
+      ${SUDO} test -x "$f" && { path="$f"; break; }
+    done
+  fi
+  [[ -n "${path}" ]] && ${SUDO} test -x "${path}" && echo "${path}"
+  return 0
+}
+
+BUILDKITD_CONFIG="${BUILDKITD_CONFIG:-/etc/buildkit/ai-blueprints.toml}"
+BUILDKITD_ARGS=(--oci-worker=false --containerd-worker=true --containerd-worker-namespace=k8s.io)
+RUNC_BIN="$(detect_runc)"
+if [[ -n "${RUNC_BIN}" ]]; then
+  ${SUDO} mkdir -p "$(dirname "${BUILDKITD_CONFIG}")"
+  printf '%s\n' \
+    "# Written by ai-blueprints scripts/ensure-image-builder.sh" \
+    "[worker.containerd.runtime]" \
+    "  name = \"io.containerd.runc.v2\"" \
+    "  options = { BinaryName = \"${RUNC_BIN}\" }" \
+    | ${SUDO} tee "${BUILDKITD_CONFIG}" >/dev/null
+  BUILDKITD_ARGS=(--config "${BUILDKITD_CONFIG}" "${BUILDKITD_ARGS[@]}")
+  info "buildkitd will run containers with ${RUNC_BIN}."
 else
+  warn "No runc binary found (containerd BinaryName or the usual paths). RUN steps may fail"
+  warn "with 'runc: executable file not found'; set RUNC_PATH=/path/to/runc and re-run."
+fi
+
+start_buildkitd() {
   info "Starting buildkitd..."
   ${SUDO} env HTTP_PROXY="${HP}" HTTPS_PROXY="${HPS}" NO_PROXY="${NP}" \
               http_proxy="${HP}" https_proxy="${HPS}" no_proxy="${NP}" \
-    buildkitd --oci-worker=false --containerd-worker=true --containerd-worker-namespace=k8s.io \
-    >/tmp/buildkitd.log 2>&1 &
+    buildkitd "${BUILDKITD_ARGS[@]}" >/tmp/buildkitd.log 2>&1 &
   for _ in $(seq 1 15); do ${SUDO} test -S /run/buildkit/buildkitd.sock && break; sleep 1; done
   ${SUDO} test -S /run/buildkit/buildkitd.sock || die "buildkitd did not start (see /tmp/buildkitd.log)."
   success "buildkitd is up."
+}
+
+# Start buildkitd if not running. One this script started earlier without the
+# runc config (same worker flags, no --config) is restarted so it picks it up;
+# a buildkitd started any other way (e.g. a systemd unit) is left alone.
+if pgrep -x buildkitd >/dev/null 2>&1; then
+  running="$(pgrep -a -x buildkitd || true)"
+  if [[ -n "${RUNC_BIN}" && "${running}" != *"--config ${BUILDKITD_CONFIG}"* ]]; then
+    if [[ "${running}" == *"--containerd-worker-namespace=k8s.io"* && "${running}" != *"--config"* ]]; then
+      info "Restarting buildkitd (started earlier without the runc config)..."
+      ${SUDO} pkill -x buildkitd || true
+      for _ in $(seq 1 10); do pgrep -x buildkitd >/dev/null 2>&1 || break; sleep 1; done
+      pgrep -x buildkitd >/dev/null 2>&1 && die "buildkitd did not stop; stop it and re-run."
+      start_buildkitd
+    else
+      warn "buildkitd is already running with its own settings, so it may not use ${RUNC_BIN}."
+      warn "If RUN steps fail with 'runc: executable file not found', add to its config:"
+      warn "  [worker.containerd.runtime] options = { BinaryName = \"${RUNC_BIN}\" }"
+    fi
+  else
+    info "buildkitd already running."
+  fi
+else
+  start_buildkitd
 fi
 
 # Pre-stage base images (daemon-side pull honors the proxy; buildkitd's does not).
